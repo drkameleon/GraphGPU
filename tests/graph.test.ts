@@ -640,3 +640,20 @@ describe('Graph: lifecycle', () => {
         expect(g.dirtyEdges).toBe(true);
     });
 });
+
+describe('Graph: handles', () => {
+    it('maps ids to slots and back, rejecting stale ones', () => {
+        const g = new Graph();
+        const a = g.addNode({ tag: 'n' });
+        expect(g.nodeHandle(a)).toBe(a);           // first use: id = slot
+        expect(g.nodeSlot(a)).toBe(a);
+        g.removeNode(a);
+        expect(g.nodeSlot(a)).toBe(-1);
+        const b = g.addNode({ tag: 'n' });
+        expect(b).toBe(a);                          // slot reused
+        expect(g.nodeHandle(b)).not.toBe(a);        // under a new id
+        expect(g.nodeSlot(g.nodeHandle(b))).toBe(b);
+        expect(g.getNode(b)!.id).toBe(g.nodeHandle(b));
+        for (const bad of [-1, 1.5, NaN, Infinity]) expect(g.nodeSlot(bad)).toBe(-1);
+    });
+});

@@ -8,7 +8,7 @@ import type {
     GraphGPUEventType, GraphGPUEventHandler,
     CameraState, Palette, LayoutOptions,
 } from './types';
-import { Graph } from './core/Graph';
+import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
 import { Camera } from './core/Camera';
 import { InteractionController } from './interaction/Controls';
@@ -98,22 +98,22 @@ export class GraphGPU {
         // Wire selection → renderer
         this.controls.on('node:select', (e) => {
             const node = e.target as Node | null;
-            if (node) this.renderer.setSelection(node.id, true);
+            if (node) this.renderer.setSelection(node.id % SLOT_SPAN, true);
         });
         this.controls.on('node:deselect', (e) => {
             const node = e.target as Node | null;
-            if (node) this.renderer.setSelection(node.id, false);
+            if (node) this.renderer.setSelection(node.id % SLOT_SPAN, false);
         });
         this.controls.on('canvas:click', () => {
             this.renderer.clearSelection();
         });
         this.controls.on('edge:select', (e) => {
             const edge = e.target as Edge | null;
-            if (edge) this.renderer.setEdgeSelection(edge.id, true);
+            if (edge) this.renderer.setEdgeSelection(edge.id % SLOT_SPAN, true);
         });
         this.controls.on('edge:deselect', (e) => {
             const edge = e.target as { id: number } | null;
-            if (edge) this.renderer.setEdgeSelection(edge.id, false);
+            if (edge) this.renderer.setEdgeSelection(edge.id % SLOT_SPAN, false);
         });
     }
 
@@ -193,14 +193,14 @@ export class GraphGPU {
             renderOpts = propsOrOpts as { x?: number; y?: number; size?: number; color?: string } | undefined;
         }
 
-        return this.graph.addNode({
+        return this.graph.nodeHandle(this.graph.addNode({
             tag,
             properties,
             x: renderOpts?.x,
             y: renderOpts?.y,
             size: renderOpts?.size,
             color: renderOpts?.color,
-        });
+        }));
     }
 
     /**
@@ -215,7 +215,7 @@ export class GraphGPU {
     putMany(tag: string, items: Record<string, unknown>[]): NodeId[] {
         return this.graph.addNodes(
             items.map(props => ({ tag, properties: props })),
-        );
+        ).map(slot => this.graph.nodeHandle(slot));
     }
 
     /**
@@ -223,7 +223,8 @@ export class GraphGPU {
      * Inspired by graphGPU's `unput` command.
      */
     unput(id: NodeId): void {
-        this.graph.removeNode(id);
+        const slot = this.graph.nodeSlot(id);
+        if (slot >= 0) this.graph.removeNode(slot);
     }
 
     /**
@@ -239,25 +240,24 @@ export class GraphGPU {
         target: NodeId | NodeId[],
         properties?: Record<string, unknown>,
     ): EdgeId[] {
-        const sources = Array.isArray(source) ? source : [source];
-        const targets = Array.isArray(target) ? target : [target];
-        const ids: EdgeId[] = [];
-
         // All or nothing: don't leave half a batch behind on a bad id
-        for (const id of [...sources, ...targets]) {
-            if (!this.graph.isNodeActive(id)) {
-                throw new RangeError(`graphGPU: link() endpoint ${id} is not an existing node`);
-            }
-        }
+        const slotOf = (id: NodeId): number => {
+            const slot = this.graph.nodeSlot(id);
+            if (slot < 0) throw new RangeError(`graphGPU: link() endpoint ${id} is not an existing node`);
+            return slot;
+        };
+        const sources = (Array.isArray(source) ? source : [source]).map(slotOf);
+        const targets = (Array.isArray(target) ? target : [target]).map(slotOf);
+        const ids: EdgeId[] = [];
 
         for (const src of sources) {
             for (const tgt of targets) {
-                ids.push(this.graph.addEdge({
+                ids.push(this.graph.edgeHandle(this.graph.addEdge({
                     tag,
                     source: src,
                     target: tgt,
                     properties,
-                }));
+                })));
             }
         }
 
@@ -269,7 +269,8 @@ export class GraphGPU {
      * Inspired by graphGPU's `unlink` command.
      */
     unlink(edgeId: EdgeId): void {
-        this.graph.removeEdge(edgeId);
+        const slot = this.graph.edgeSlot(edgeId);
+        if (slot >= 0) this.graph.removeEdge(slot);
     }
 
     /**
@@ -288,7 +289,8 @@ export class GraphGPU {
      * Inspired by graphGPU's `what` command.
      */
     what(id: NodeId): Node | null {
-        return this.graph.getNode(id);
+        const slot = this.graph.nodeSlot(id);
+        return slot >= 0 ? this.graph.getNode(slot) : null;
     }
 
     /**
@@ -296,14 +298,16 @@ export class GraphGPU {
      * Inspired by graphGPU's `getRelatedNodes`.
      */
     related(id: NodeId): Node[] {
-        return this.graph.getRelatedNodes(id);
+        const slot = this.graph.nodeSlot(id);
+        return slot >= 0 ? this.graph.getRelatedNodes(slot) : [];
     }
 
     /**
      * Get all edges for a node.
      */
     edges(nodeId: NodeId): Edge[] {
-        return this.graph.getNodeEdges(nodeId);
+        const slot = this.graph.nodeSlot(nodeId);
+        return slot >= 0 ? this.graph.getNodeEdges(slot) : [];
     }
 
     /**
@@ -468,8 +472,11 @@ export class GraphGPU {
         // Nodes are drawn size × scale × 0.01 world units wide (radius)
         const radiusScale = this.renderer.getNodeScale() * 0.01;
 
-        for (const id of nodes ?? this.graph.activeNodeIds()) {
-            if (!this.graph.isNodeActive(id)) continue;
+        const slots = nodes
+            ? [...nodes].map(id => this.graph.nodeSlot(id))
+            : this.graph.activeNodeIds();
+        for (const id of slots) {
+            if (id < 0) continue;
             const x = pos[id * 2];
             const y = pos[id * 2 + 1];
             const r = sizes[id] * radiusScale;
@@ -487,8 +494,9 @@ export class GraphGPU {
      * Center the view on a node, optionally zooming to `zoom`.
      */
     focusNode(id: NodeId, zoom?: number): void {
-        if (!this.graph.isNodeActive(id)) return;
-        this.camera.setPosition(this.graph.positions[id * 2], this.graph.positions[id * 2 + 1]);
+        const slot = this.graph.nodeSlot(id);
+        if (slot < 0) return;
+        this.camera.setPosition(this.graph.positions[slot * 2], this.graph.positions[slot * 2 + 1]);
         if (zoom !== undefined) this.camera.setZoom(zoom);
     }
 
@@ -651,18 +659,18 @@ export class GraphGPU {
      * `additive`). Fires `node:select` / `node:deselect` like clicks.
      */
     selectNodes(ids: NodeId | NodeId[], additive: boolean = false): void {
-        this.controls.selectNodes(Array.isArray(ids) ? ids : [ids], additive);
+        this.controls.selectNodes(this.nodeSlots(ids), additive);
     }
 
     /** Select edges (replacing the selection, or adding to it) */
     selectEdges(ids: EdgeId | EdgeId[], additive: boolean = false): void {
-        this.controls.selectEdges(Array.isArray(ids) ? ids : [ids], additive);
+        this.controls.selectEdges(this.edgeSlots(ids), additive);
     }
 
     /** Remove nodes and/or edges from the selection */
     deselect(nodes: NodeId[] = [], edges: EdgeId[] = []): void {
-        this.controls.deselectNodes(nodes);
-        this.controls.deselectEdgeIds(edges);
+        this.controls.deselectNodes(this.nodeSlots(nodes));
+        this.controls.deselectEdgeIds(this.edgeSlots(edges));
     }
 
     /** Deselect everything */
@@ -672,12 +680,32 @@ export class GraphGPU {
 
     /** Ids of the selected nodes */
     getSelectedNodes(): NodeId[] {
-        return [...this.controls.getSelectedNodes()];
+        return [...this.controls.getSelectedNodes()].map(slot => this.graph.nodeHandle(slot));
     }
 
     /** Ids of the selected edges */
     getSelectedEdges(): EdgeId[] {
-        return [...this.controls.getSelectedEdges()];
+        return [...this.controls.getSelectedEdges()].map(slot => this.graph.edgeHandle(slot));
+    }
+
+    /** Slots of the current nodes among ids (stale ids are dropped) */
+    private nodeSlots(ids: NodeId | NodeId[]): number[] {
+        const slots: number[] = [];
+        for (const id of Array.isArray(ids) ? ids : [ids]) {
+            const slot = this.graph.nodeSlot(id);
+            if (slot >= 0) slots.push(slot);
+        }
+        return slots;
+    }
+
+    /** Slots of the current edges among ids (stale ids are dropped) */
+    private edgeSlots(ids: EdgeId | EdgeId[]): number[] {
+        const slots: number[] = [];
+        for (const id of Array.isArray(ids) ? ids : [ids]) {
+            const slot = this.graph.edgeSlot(id);
+            if (slot >= 0) slots.push(slot);
+        }
+        return slots;
     }
 
     /**
@@ -707,15 +735,17 @@ export class GraphGPU {
     /**
      * Pin a node: its position is fixed, physics won't move it.
      */
-    pinNode(nodeId: number): void {
-        this.layout?.pin(nodeId);
+    pinNode(nodeId: NodeId): void {
+        const slot = this.graph.nodeSlot(nodeId);
+        if (slot >= 0) this.layout?.pin(slot);
     }
 
     /**
      * Unpin a node: rejoin the physics simulation.
      */
-    unpinNode(nodeId: number): void {
-        this.layout?.unpin(nodeId);
+    unpinNode(nodeId: NodeId): void {
+        const slot = this.graph.nodeSlot(nodeId);
+        if (slot >= 0) this.layout?.unpin(slot);
     }
 
     // =========================================================
@@ -777,6 +807,11 @@ export class GraphGPU {
 
     /**
      * Access the underlying Graph object.
+     *
+     * Graph methods work with slot indices (into the raw buffers), not
+     * with the ids GraphGPU hands out: convert with
+     * `graph.nodeSlot(id)` / `graph.nodeHandle(slot)` (and the edge
+     * equivalents). They're the same until a removed slot is reused.
      */
     getGraph(): Graph {
         return this.graph;

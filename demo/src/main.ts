@@ -231,7 +231,7 @@ createApp({
 
         function showEditModal(): void {
             if (!g || selectedNodeId.value === null) return;
-            const node = g.getGraph().getNode(selectedNodeId.value);
+            const node = g.what(selectedNodeId.value);
             if (!node) return;
             editModal.nodeId = selectedNodeId.value;
             editModal.properties = { ...node.properties };
@@ -241,10 +241,12 @@ createApp({
         function saveEdit(): void {
             if (!g || editModal.nodeId === null) return;
             const graph = g.getGraph();
+            const slot = graph.nodeSlot(editModal.nodeId);
+            if (slot < 0) return;
             for (const [key, val] of Object.entries(editModal.properties)) {
-                graph.setNodeProperty(editModal.nodeId, key, val);
+                graph.setNodeProperty(slot, key, val);
             }
-            const updated = graph.getNode(editModal.nodeId);
+            const updated = g.what(editModal.nodeId);
             if (updated) selectedNode.value = { ...updated };
             editModal.open = false;
             updateCounts();
@@ -254,7 +256,7 @@ createApp({
 
         function deleteSelected(): void {
             if (!g || selectedNodeId.value === null) return;
-            const node = g.getGraph().getNode(selectedNodeId.value);
+            const node = g.what(selectedNodeId.value);
             if (!node) return;
             deleteModal.nodeId = selectedNodeId.value;
             deleteModal.label = getNodeLabel(node);
