@@ -137,8 +137,26 @@ export class Renderer implements PositionTarget {
         );
     }
 
-    /** Initialize WebGPU - must be called before rendering */
-    async init(): Promise<boolean> {
+    /** The init() in progress or done (null: not started, or failed) */
+    private initPromise: Promise<boolean> | null = null;
+
+    /**
+     * Initialize WebGPU - must be called before rendering. Calling it
+     * again shares the same attempt (one device, one observer); after
+     * a failure it tries again; after destroy() it resolves false.
+     */
+    init(): Promise<boolean> {
+        if (this.destroyed) return Promise.resolve(false);
+        if (!this.initPromise) {
+            this.initPromise = this.initOnce().then((ok) => {
+                if (!ok) this.initPromise = null;
+                return ok;
+            });
+        }
+        return this.initPromise;
+    }
+
+    private async initOnce(): Promise<boolean> {
         const ok = await this.setupDevice();
         if (ok && this.options.autoResize !== false && typeof ResizeObserver !== 'undefined') {
             this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
@@ -154,28 +172,44 @@ export class Renderer implements PositionTarget {
             return false;
         }
 
-        const adapter = await navigator.gpu.requestAdapter();
-        if (!adapter || this.destroyed) {
-            if (!adapter) this.options.onWebGPUUnavailable?.();
+        // Any of these can reject or throw (blocklisted GPU, device
+        // limits, a canvas that already has another context...):
+        // that's "unavailable" too, not an exception for the caller
+        let device: GPUDevice;
+        try {
+            const adapter = await navigator.gpu.requestAdapter();
+            if (!adapter || this.destroyed) {
+                if (!adapter) this.options.onWebGPUUnavailable?.();
+                return false;
+            }
+            device = await adapter.requestDevice();
+        } catch {
+            this.options.onWebGPUUnavailable?.();
             return false;
         }
-
-        const device = await adapter.requestDevice();
         if (this.destroyed) {
             device.destroy();
             return false;
         }
+
+        try {
+            const context = this.canvas.getContext('webgpu') as GPUCanvasContext | null;
+            if (!context) throw new Error('no webgpu context');
+            this.context = context;
+            this.format = navigator.gpu.getPreferredCanvasFormat();
+            this.context.configure({
+                device,
+                format: this.format,
+                alphaMode: 'opaque',
+            });
+        } catch {
+            device.destroy();
+            this.options.onWebGPUUnavailable?.();
+            return false;
+        }
+
         this.device = device;
         device.lost?.then((info) => this.handleDeviceLost(device, info));
-
-        this.context = this.canvas.getContext('webgpu') as GPUCanvasContext;
-        this.format = navigator.gpu.getPreferredCanvasFormat();
-
-        this.context.configure({
-            device: this.device,
-            format: this.format,
-            alphaMode: 'opaque',
-        });
 
         this.resizeCanvas(true);
         this.createPipelines();
@@ -707,7 +741,7 @@ export class Renderer implements PositionTarget {
 
     /** Start the render loop */
     start(): void {
-        if (this.animationId) return; // already running
+        if (this.animationId || this.destroyed) return; // already running, or gone
         const loop = (ts: number) => {
             // Skip the frame entirely (no GPU work, no label pass)
             // unless something changed since the last one
@@ -888,6 +922,7 @@ export class Renderer implements PositionTarget {
 
     /** Initialize overlay canvases */
     initLabelOverlay(): void {
+        if (this.labelCanvas || this.destroyed) return; // once, and not after destroy()
         // Labels drawn before a web font loads must be redrawn after
         document.fonts?.addEventListener?.('loadingdone', this.onFontsLoaded);
         // Label canvas: sits IN FRONT of the WebGPU canvas
