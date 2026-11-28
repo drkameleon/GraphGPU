@@ -145,7 +145,11 @@ export interface GraphGPUOptions {
 export type LayoutType = 'force' | 'force-gpu' | 'circular' | 'grid' | 'none';
 
 export interface LayoutOptions {
-    type: LayoutType;
+    /**
+     * Layout to run by itself once the graph has nodes after init()
+     * (once: later runs are up to you). Default: none.
+     */
+    type?: LayoutType;
 
     // ── Repulsion ──
     /** Gravitational constant (negative = repulsive). Default: -0.8 */

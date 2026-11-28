@@ -60,7 +60,10 @@ export class GraphGPU {
         // Camera (temporary - renderer creates the real one)
         this.camera = this.renderer.getCamera();
 
-        this.renderer.onFrame = (stats) => this.controls.emit('render:frame', stats);
+        this.renderer.onFrame = (stats) => {
+            this.runAutoLayout();
+            this.controls.emit('render:frame', stats);
+        };
 
         // The GPU layout lives on the device: stop it if that's lost
         this.renderer.onDeviceLost = () => this.stopGPULayout();
@@ -131,7 +134,28 @@ export class GraphGPU {
         // Start render loop
         this.renderer.start();
 
+        // The configured layout, once there's something to lay out
+        const type = this.options.layout?.type;
+        if (type && type !== 'none') {
+            this.autoLayoutPending = true;
+            this.runAutoLayout();
+        }
+
         return true;
+    }
+
+    /** `layout.type` is waiting to run (until nodes exist, or another layout runs) */
+    private autoLayoutPending: boolean = false;
+
+    private runAutoLayout(): void {
+        if (!this.autoLayoutPending || this.graph.numNodes === 0) return;
+        this.autoLayoutPending = false;
+        switch (this.options.layout?.type) {
+            case 'force': this.startLayout(); break;
+            case 'force-gpu': void this.startGPULayout(); break;
+            case 'circular': this.applyLayout('circular'); break;
+            case 'grid': this.applyLayout('grid'); break;
+        }
     }
 
     // =========================================================
@@ -328,6 +352,7 @@ export class GraphGPU {
         useWorker?: boolean;
     }): void {
         // Replace (not stack) any running layout, keeping animated mode
+        this.autoLayoutPending = false;
         const wasAnimated = this.layout?.isAnimated() ?? false;
         this.stopLayout();
         this.layout?.destroy();
@@ -372,6 +397,7 @@ export class GraphGPU {
      * Run layout for N steps synchronously.
      */
     stepLayout(steps: number = 1): number {
+        this.autoLayoutPending = false;
         if (!this.layout) {
             this.layout = this.createLayout();
         }
@@ -396,6 +422,7 @@ export class GraphGPU {
         minVelocity?: number;
     }): Promise<void> {
         // Stop any running layout
+        this.autoLayoutPending = false;
         this.stopLayout();
         this.stopGPULayout();
 
@@ -498,6 +525,7 @@ export class GraphGPU {
      *   g.fitView();
      */
     applyLayout(type: 'circular' | 'grid', opts?: StaticLayoutOptions): void {
+        this.autoLayoutPending = false;
         this.stopLayout();
         // Default spacing: 1.5× the biggest node's diameter, so nodes never overlap
         let maxSize = 0;
@@ -665,6 +693,7 @@ export class GraphGPU {
      * spring-like elasticity (vis.js-style "wobbly" physics).
      */
     setAnimated(enabled: boolean): void {
+        this.autoLayoutPending = false;
         if (!this.layout) {
             // Create layout if not yet started
             this.layout = this.createLayout();
