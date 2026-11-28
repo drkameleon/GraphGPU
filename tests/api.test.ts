@@ -186,6 +186,24 @@ describe('GraphGPU: selection', () => {
         expect(g.getSelectedNodes()).toEqual([]);
     });
 
+    it('forgets nodes and edges removed through getGraph()', () => {
+        g.selectNodes([5, 6]);
+        g.selectEdges([10], true);
+        const deselected = vi.fn();
+        g.on('node:deselect', deselected);
+        g.getGraph().removeNode(5);
+        g.getGraph().removeEdge(10);
+        expect(deselected).toHaveBeenCalledTimes(1);
+        expect(g.getSelectedNodes()).toEqual([6]);
+        expect(g.getSelectedEdges()).toEqual([]);
+        expect(selectionData()[5]).toBe(0);
+
+        expect(g.put('n', { name: 'new' })).toBe(5);
+        expect(g.getSelectedNodes()).toEqual([6]);
+        g.getGraph().clear();
+        expect(g.getSelectedNodes()).toEqual([]);
+    });
+
     it('drops the selection on clear()', () => {
         g.selectNodes([1, 2]);
         g.clear();

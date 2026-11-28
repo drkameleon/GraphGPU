@@ -75,6 +75,23 @@ export class GraphGPU {
         );
         if (options.edgeWidth) this.controls.setEdgeWidth(options.edgeWidth);
 
+        // Removed slots get reused: however nodes/edges are removed
+        // (here or through getGraph()), don't leave them selected,
+        // hovered or dragged
+        this.graph.onRemove((type, id) => {
+            if (type === 'node') {
+                this.controls.forget([id], []);
+                this.renderer.setSelection(id, false);
+            } else if (type === 'edge') {
+                this.controls.forget([], [id]);
+                this.renderer.setEdgeSelection(id, false);
+            } else {
+                this.controls.forgetAll();
+                this.renderer.clearSelection();
+                this.renderer.clearEdgeSelection();
+            }
+        });
+
         // Wire selection → renderer
         this.controls.on('node:select', (e) => {
             const node = e.target as Node | null;
@@ -182,10 +199,6 @@ export class GraphGPU {
      * Inspired by graphGPU's `unput` command.
      */
     unput(id: NodeId): void {
-        if (!this.graph.isNodeActive(id)) return;
-        // Removed slots get reused: don't leave them selected
-        this.controls.forget([id], this.graph.getNodeEdgeIds(id));
-        this.renderer.setSelection(id, false);
         this.graph.removeNode(id);
     }
 
@@ -232,8 +245,6 @@ export class GraphGPU {
      * Inspired by graphGPU's `unlink` command.
      */
     unlink(edgeId: EdgeId): void {
-        this.controls.forget([], [edgeId]);
-        this.renderer.setEdgeSelection(edgeId, false);
         this.graph.removeEdge(edgeId);
     }
 
@@ -282,9 +293,6 @@ export class GraphGPU {
      * Clear the entire graph.
      */
     clear(): void {
-        this.controls.forgetAll();
-        this.renderer.clearSelection();
-        this.renderer.clearEdgeSelection();
         this.graph.clear();
     }
 
@@ -781,6 +789,7 @@ export class GraphGPU {
 // =========================================================
 
 export { Graph } from './core/Graph';
+export type { GraphRemovalListener } from './core/Graph';
 export { Camera } from './core/Camera';
 export { Renderer } from './core/Renderer';
 export { ForceLayout } from './layout/ForceLayout';

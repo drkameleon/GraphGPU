@@ -49,6 +49,9 @@ function popFreeSlot(
     return -1;
 }
 
+/** Called before a node or edge is removed, or before the graph is cleared (id -1) */
+export type GraphRemovalListener = (type: 'node' | 'edge' | 'clear', id: number) => void;
+
 // -----------------------------------------------------------
 // Graph
 // -----------------------------------------------------------
@@ -134,6 +137,9 @@ export class Graph {
     // --- Default node size ---
     private defaultNodeSize: number;
 
+    // --- Removal listeners (selection, hover... must forget removed ids) ---
+    private removalListeners: GraphRemovalListener[] = [];
+
     constructor(opts?: {
         maxNodes?: number;
         maxEdges?: number;
@@ -161,6 +167,28 @@ export class Graph {
 
         // Color management
         this.tagColors = new TagColorMap(opts?.palette ?? 'default');
+    }
+
+    // =========================================================
+    // Removal notifications
+    // =========================================================
+
+    /**
+     * Get told about every node/edge about to be removed (and about
+     * clear()), however it's removed. Called while the item can still
+     * be looked up. Returns a function that unsubscribes.
+     */
+    onRemove(listener: GraphRemovalListener): () => void {
+        this.removalListeners.push(listener);
+        return () => {
+            const i = this.removalListeners.indexOf(listener);
+            if (i >= 0) this.removalListeners.splice(i, 1);
+        };
+    }
+
+    private notifyRemoval(type: 'node' | 'edge' | 'clear', id: number): void {
+        const listeners = this.removalListeners;
+        for (let i = 0; i < listeners.length; i++) listeners[i](type, id);
     }
 
     // =========================================================
@@ -251,6 +279,7 @@ export class Graph {
     removeNode(id: NodeId): void {
         if (id < 0 || id >= this.nodeCount) return;
         if (this.nodeTags[id] === undefined) return; // already deleted
+        this.notifyRemoval('node', id);
 
         // Remove all edges connected to this node
         this.removeNodeEdges(id);
@@ -455,6 +484,7 @@ export class Graph {
     removeEdge(id: EdgeId): void {
         if (id < 0 || id >= this.edgeCount) return;
         if (this.edgeTags[id] === undefined) return;
+        this.notifyRemoval('edge', id);
 
         // Clean adjacency index before zeroing
         const src = this.edgeIndices[id * 2];
@@ -622,6 +652,7 @@ export class Graph {
 
     /** Clear entire graph */
     clear(): void {
+        this.notifyRemoval('clear', -1);
         this.nodeCount = 0;
         this.edgeCount = 0;
         this.liveNodes = 0;
