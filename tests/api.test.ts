@@ -335,3 +335,11 @@ describe('GraphGPU: static layouts', () => {
         expect(Math.abs(g.positions[2] - g.positions[0])).toBeCloseTo(0.96 * 1.5);
     });
 });
+
+describe('GraphGPU: linking', () => {
+    it('rejects a batch with a missing endpoint as a whole', () => {
+        const before = g.edgeCount;
+        expect(() => g.link([0, 1, 2], 'e', [3, 99])).toThrow(RangeError);
+        expect(g.edgeCount).toBe(before);
+    });
+});

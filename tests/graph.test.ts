@@ -131,6 +131,23 @@ describe('Graph: nodes', () => {
 });
 
 describe('Graph: edges', () => {
+    it('rejects edges to nodes that don\'t exist', () => {
+        const g = new Graph();
+        const a = g.addNode({ tag: 'n' });
+        const b = g.addNode({ tag: 'n' });
+        g.removeNode(b);
+        for (const bad of [b, 5, -1, NaN, 0.5]) {
+            expect(() => g.addEdge({ tag: 'e', source: a, target: bad })).toThrow(RangeError);
+            expect(() => g.addEdge({ tag: 'e', source: bad, target: a })).toThrow(RangeError);
+        }
+        expect(g.numEdges).toBe(0);
+        expect(g.edgeSlots).toBe(0);
+
+        // A node landing in slot 5 later doesn't get a stray edge
+        for (let i = 0; i < 6; i++) g.addNode({ tag: 'n' });
+        expect(g.getNodeEdgeIds(5)).toEqual([]);
+    });
+
     it('stores source, target, tag, weight and properties', () => {
         const g = new Graph();
         const a = g.addNode({ tag: 'n' });

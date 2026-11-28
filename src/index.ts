@@ -206,6 +206,13 @@ export class GraphGPU {
         const targets = Array.isArray(target) ? target : [target];
         const ids: EdgeId[] = [];
 
+        // All or nothing: don't leave half a batch behind on a bad id
+        for (const id of [...sources, ...targets]) {
+            if (!this.graph.isNodeActive(id)) {
+                throw new RangeError(`graphGPU: link() endpoint ${id} is not an existing node`);
+            }
+        }
+
         for (const src of sources) {
             for (const tgt of targets) {
                 ids.push(this.graph.addEdge({
