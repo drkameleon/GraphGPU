@@ -438,3 +438,53 @@ describe('Renderer: edge selection', () => {
         expect(new Uint32Array(renderer.gpuEdges.data, 0, 10 * 3)[2 * 3 + 2] >>> 24).toBe(128);
     });
 });
+
+describe('Renderer: init', () => {
+    it('only initializes once, however often init() is called', async () => {
+        const c = document.createElement('canvas');
+        const box = document.createElement('div');
+        box.appendChild(c);
+        document.body.appendChild(box);
+        installFakeWebGPU(c);
+        const before = gpu.devices.length;
+        const other = new GraphGPU({ canvas: c });
+        const results = await Promise.all([other.init(), other.init()]);
+        expect(await other.init()).toBe(true);
+        expect(results).toEqual([true, true]);
+        expect(gpu.devices.length - before).toBe(1);
+        expect(box.querySelectorAll('canvas')).toHaveLength(2); // the canvas + one label overlay
+        other.destroy();
+        box.remove();
+    });
+
+    it('resolves false after destroy()', async () => {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        const before = gpu.devices.length;
+        const other = new GraphGPU({ canvas: c });
+        other.destroy();
+        expect(await other.init()).toBe(false);
+        expect(gpu.devices.length).toBe(before);
+        c.remove();
+    });
+
+    it('reports a failing device request as unavailable, instead of throwing', async () => {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        vi.stubGlobal('navigator', {
+            ...globalThis.navigator,
+            gpu: {
+                requestAdapter: async () => ({ requestDevice: async () => { throw new Error('nope'); } }),
+                getPreferredCanvasFormat: () => 'bgra8unorm',
+            },
+        });
+        const onWebGPUUnavailable = vi.fn();
+        const other = new GraphGPU({ canvas: c, onWebGPUUnavailable });
+        expect(await other.init()).toBe(false);
+        expect(onWebGPUUnavailable).toHaveBeenCalledOnce();
+        other.destroy();
+        c.remove();
+    });
+});
