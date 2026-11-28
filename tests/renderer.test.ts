@@ -224,6 +224,30 @@ describe('Renderer: GPU layout with shared positions', () => {
         g.stopGPULayout();
     });
 
+    it('pins nodes in the GPU layout, before and after it starts', async () => {
+        type Pins = { gpuLayout: { pinned: Set<number> }; dragPins: { pin(n: number): void; unpin(n: number): void } };
+        const pins = () => (g as unknown as Pins).gpuLayout.pinned;
+        g.pinNode(2);
+        await flushFrames(1);
+        await g.startGPULayout({ stepsPerFrame: 1, maxIterations: 1000 });
+        expect([...pins()]).toEqual([2]);
+        g.pinNode(5);
+        g.unpinNode(2);
+        expect([...pins()]).toEqual([5]);
+
+        // Dragging holds the node in the GPU layout too (not only in animated mode)
+        const drag = (g as unknown as Pins).dragPins;
+        drag.pin(7);
+        expect(pins().has(7)).toBe(true);
+        drag.unpin(7);
+        drag.unpin(5); // letting go of a pinned node keeps it pinned
+        expect([...pins()]).toEqual([5]);
+
+        g.unput(5);
+        expect([...pins()]).toEqual([]);
+        g.stopGPULayout();
+    });
+
     it('syncs the CPU copy and hands positions back on stop', async () => {
         await flushFrames(1);
         await g.startGPULayout({ stepsPerFrame: 1, maxIterations: 1000 });

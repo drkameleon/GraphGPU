@@ -216,6 +216,16 @@ describe('InteractionController: dragging', () => {
         expect(layout.unpin).toHaveBeenCalledWith(a);
     });
 
+    it('pins the dragged node in the drag pin target, animated or not', () => {
+        const pins = { pin: vi.fn(), unpin: vi.fn() };
+        controls.setDragPins(pins);
+        fire('pointerdown', 400, 300);
+        expect(pins.pin).toHaveBeenCalledWith(a);
+        fire('pointermove', 450, 300);
+        fire('pointerup', 450, 300);
+        expect(pins.unpin).toHaveBeenCalledWith(a);
+    });
+
     it('ignores moves from other pointers during a drag', () => {
         fire('pointerdown', 400, 300, { pointerId: 1 });
         fire('pointermove', 450, 300, { pointerId: 5, pointerType: 'pen' });

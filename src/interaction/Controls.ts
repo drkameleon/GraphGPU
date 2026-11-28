@@ -294,6 +294,18 @@ export class InteractionController {
         this.animatedLayout = layout;
     }
 
+    /** Pins dragged nodes in any mode (so a running layout doesn't fight the cursor) */
+    private dragPinTarget: PinnableLayout | null = null;
+
+    /** Pin dragged nodes here while they're dragged, animated mode or not */
+    setDragPins(target: PinnableLayout | null): void {
+        this.dragPinTarget = target;
+    }
+
+    private get pinTarget(): PinnableLayout | null {
+        return this.dragPinTarget ?? (this.animatedMode ? this.animatedLayout : null);
+    }
+
     private edgeWidth = 0; // CSS px, 0 = scale with nodes
 
     /** Fixed edge width in CSS pixels (must match the renderer's, for edge picking) */
@@ -444,10 +456,8 @@ export class InteractionController {
         if (hitNode !== null) {
             this.drag.nodeId = hitNode;
             this.drag.isPan = false;
-            // In animated mode, pin the dragged node so physics doesn't fight the cursor
-            if (this.animatedMode && this.animatedLayout) {
-                this.animatedLayout.pin(hitNode);
-            }
+            // Pin the dragged node so physics doesn't fight the cursor
+            this.pinTarget?.pin(hitNode);
             // Don't change cursor yet - keep pointer until movement starts
         } else if (this.opts.lasso && this.opts.selection && e.shiftKey) {
             this.drag.nodeId = null;
@@ -747,10 +757,8 @@ export class InteractionController {
     }
 
     private unpinDragged(): void {
-        // In animated mode, unpin the node so it rejoins physics
-        if (this.drag.nodeId !== null && this.animatedMode && this.animatedLayout) {
-            this.animatedLayout.unpin(this.drag.nodeId);
-        }
+        // Unpin the node so it rejoins physics
+        if (this.drag.nodeId !== null) this.pinTarget?.unpin(this.drag.nodeId);
     }
 
     private resetDrag(): void {
