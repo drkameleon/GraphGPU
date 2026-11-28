@@ -427,3 +427,57 @@ describe('GraphGPU: stale ids', () => {
         expect(g.what(0)).toBeNull();
     });
 });
+
+describe('GraphGPU: external keys', () => {
+    it('looks nodes and edges up by key wherever ids are accepted', () => {
+        const a = g.put('Person', { name: 'Alice' }, { key: 'n:42' });
+        const b = g.put('Person', 'Bob', {}, { key: 'n:77' });
+        const [e] = g.link('n:42', 'KNOWS', 'n:77', { since: 2020 }, { key: 'r:9' });
+
+        expect(g.what('n:42')!.id).toBe(a);
+        expect(g.what('n:42')!.key).toBe('n:42');
+        expect(g.edge('r:9')!.id).toBe(e);
+        expect(g.edge('r:9')!.source).toBe(a);
+        expect(g.edge(e)!.key).toBe('r:9');
+        expect(g.related('n:77').map(n => n.id)).toEqual([a]);
+        expect(g.edges('n:42').map(x => x.key)).toEqual(['r:9']);
+
+        g.selectNodes(['n:42', 'n:77']);
+        expect(g.getSelectedNodes().sort()).toEqual([a, b].sort());
+
+        g.unlink('r:9');
+        expect(g.edge('r:9')).toBeNull();
+        g.unput('n:42');
+        expect(g.what('n:42')).toBeNull();
+        expect(g.what(a)).toBeNull();
+    });
+
+    it('frees a key with its node, so it can be used again', () => {
+        g.put('n', {}, { key: 'k' });
+        g.unput('k');
+        const id = g.put('n', { name: 'again' }, { key: 'k' });
+        expect(g.what('k')!.id).toBe(id);
+        g.clear();
+        expect(g.what('k')).toBeNull();
+        g.put('n', {}, { key: 'k' });
+    });
+
+    it('rejects duplicate keys and keyed batches', () => {
+        g.put('n', {}, { key: 'k' });
+        const before = g.nodeCount;
+        expect(() => g.put('n', {}, { key: 'k' })).toThrow(RangeError);
+        expect(g.nodeCount).toBe(before);
+        expect(() => g.link(0, 'e', [1, 2], {}, { key: 'r' })).toThrow(RangeError);
+        g.link(0, 'e', 1, {}, { key: 'r' });
+        expect(() => g.link(0, 'e', 2, {}, { key: 'r' })).toThrow(RangeError);
+        expect(() => g.link('missing', 'e', 0)).toThrow(RangeError);
+    });
+
+    it('reports keys in events', () => {
+        g.put('n', {}, { key: 'k' });
+        const selected = vi.fn();
+        g.on('node:select', selected);
+        g.selectNodes('k');
+        expect(selected.mock.calls[0][0].target.key).toBe('k');
+    });
+});

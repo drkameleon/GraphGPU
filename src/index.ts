@@ -3,7 +3,7 @@
 // ============================================================
 
 import type {
-    GraphGPUOptions, NodeId, EdgeId,
+    GraphGPUOptions, NodeId, EdgeId, NodeRef, EdgeRef,
     Node, Edge,
     GraphGPUEventType, GraphGPUEventHandler,
     CameraState, Palette, LayoutOptions,
@@ -18,6 +18,16 @@ import { resolveLayoutOptions } from './layout/options';
 import { WorkerForceLayout } from './layout/WorkerForceLayout';
 import { circularLayout, gridLayout, type StaticLayoutOptions } from './layout/StaticLayouts';
 import { PALETTES } from './utils/palette';
+
+/** Options for put() */
+export interface PutOptions {
+    x?: number;
+    y?: number;
+    size?: number;
+    color?: string;
+    /** Unique external key (e.g. its database id): use it in place of the id */
+    key?: string;
+}
 
 export class GraphGPU {
     private graph: Graph;
@@ -174,13 +184,9 @@ export class GraphGPU {
      *   const alice = g.put('person', 'Alice', { role: 'engineer' });
      *   const bob   = g.put('person', { name: 'Bob', role: 'designer' });
      */
-    put(tag: string, labelOrProps?: string | Record<string, unknown>, propsOrOpts?: Record<string, unknown> | {
-        x?: number; y?: number; size?: number; color?: string;
-    }, opts?: {
-        x?: number; y?: number; size?: number; color?: string;
-    }): NodeId {
+    put(tag: string, labelOrProps?: string | Record<string, unknown>, propsOrOpts?: Record<string, unknown> | PutOptions, opts?: PutOptions): NodeId {
         let properties: Record<string, unknown> | undefined;
-        let renderOpts: { x?: number; y?: number; size?: number; color?: string } | undefined;
+        let renderOpts: PutOptions | undefined;
 
         if (typeof labelOrProps === 'string') {
             // put(tag, label, properties?, opts?)
@@ -190,11 +196,12 @@ export class GraphGPU {
         } else {
             // put(tag, properties?, opts?)
             properties = labelOrProps;
-            renderOpts = propsOrOpts as { x?: number; y?: number; size?: number; color?: string } | undefined;
+            renderOpts = propsOrOpts as PutOptions | undefined;
         }
 
         return this.graph.nodeHandle(this.graph.addNode({
             tag,
+            key: renderOpts?.key,
             properties,
             x: renderOpts?.x,
             y: renderOpts?.y,
@@ -222,8 +229,8 @@ export class GraphGPU {
      * Remove a node and all its edges.
      * Inspired by graphGPU's `unput` command.
      */
-    unput(id: NodeId): void {
-        const slot = this.graph.nodeSlot(id);
+    unput(id: NodeRef): void {
+        const slot = this.slotOfNode(id);
         if (slot >= 0) this.graph.removeNode(slot);
     }
 
@@ -231,24 +238,32 @@ export class GraphGPU {
      * Create an edge between two nodes.
      * Inspired by graphGPU's `link` / `~>` operator.
      *
+     * Endpoints can be ids or keys. `opts.key` gives the edge an
+     * external key (a single edge only).
+     *
      * @example
      *   g.link(john, 'marriedTo', mary);
+     *   g.link('n:42', 'KNOWS', 'n:77', {}, { key: 'r:9' });
      */
     link(
-        source: NodeId | NodeId[],
+        source: NodeRef | NodeRef[],
         tag: string,
-        target: NodeId | NodeId[],
+        target: NodeRef | NodeRef[],
         properties?: Record<string, unknown>,
+        opts?: { key?: string; weight?: number },
     ): EdgeId[] {
         // All or nothing: don't leave half a batch behind on a bad id
-        const slotOf = (id: NodeId): number => {
-            const slot = this.graph.nodeSlot(id);
+        const slotOf = (id: NodeRef): number => {
+            const slot = this.slotOfNode(id);
             if (slot < 0) throw new RangeError(`graphGPU: link() endpoint ${id} is not an existing node`);
             return slot;
         };
         const sources = (Array.isArray(source) ? source : [source]).map(slotOf);
         const targets = (Array.isArray(target) ? target : [target]).map(slotOf);
         const ids: EdgeId[] = [];
+        if (opts?.key !== undefined && sources.length * targets.length !== 1) {
+            throw new RangeError('graphGPU: link() can only give a key to a single edge');
+        }
 
         for (const src of sources) {
             for (const tgt of targets) {
@@ -257,6 +272,8 @@ export class GraphGPU {
                     source: src,
                     target: tgt,
                     properties,
+                    key: opts?.key,
+                    weight: opts?.weight,
                 })));
             }
         }
@@ -268,8 +285,8 @@ export class GraphGPU {
      * Remove edge(s) between nodes.
      * Inspired by graphGPU's `unlink` command.
      */
-    unlink(edgeId: EdgeId): void {
-        const slot = this.graph.edgeSlot(edgeId);
+    unlink(edgeId: EdgeRef): void {
+        const slot = this.slotOfEdge(edgeId);
         if (slot >= 0) this.graph.removeEdge(slot);
     }
 
@@ -288,8 +305,8 @@ export class GraphGPU {
      * Get a single node by ID.
      * Inspired by graphGPU's `what` command.
      */
-    what(id: NodeId): Node | null {
-        const slot = this.graph.nodeSlot(id);
+    what(id: NodeRef): Node | null {
+        const slot = this.slotOfNode(id);
         return slot >= 0 ? this.graph.getNode(slot) : null;
     }
 
@@ -297,17 +314,25 @@ export class GraphGPU {
      * Get related nodes (neighbors) for a given node.
      * Inspired by graphGPU's `getRelatedNodes`.
      */
-    related(id: NodeId): Node[] {
-        const slot = this.graph.nodeSlot(id);
+    related(id: NodeRef): Node[] {
+        const slot = this.slotOfNode(id);
         return slot >= 0 ? this.graph.getRelatedNodes(slot) : [];
     }
 
     /**
      * Get all edges for a node.
      */
-    edges(nodeId: NodeId): Edge[] {
-        const slot = this.graph.nodeSlot(nodeId);
+    edges(nodeId: NodeRef): Edge[] {
+        const slot = this.slotOfNode(nodeId);
         return slot >= 0 ? this.graph.getNodeEdges(slot) : [];
+    }
+
+    /**
+     * Get a single edge by id or key.
+     */
+    edge(id: EdgeRef): Edge | null {
+        const slot = this.slotOfEdge(id);
+        return slot >= 0 ? this.graph.getEdge(slot) : null;
     }
 
     /**
@@ -464,7 +489,7 @@ export class GraphGPU {
      * @example
      *   g.fitView(0.1, g.getSelectedNodes());
      */
-    fitView(padding: number = 0.1, nodes?: Iterable<NodeId>): void {
+    fitView(padding: number = 0.1, nodes?: Iterable<NodeRef>): void {
         let minX = Infinity, minY = Infinity;
         let maxX = -Infinity, maxY = -Infinity;
         const pos = this.graph.positions;
@@ -473,7 +498,7 @@ export class GraphGPU {
         const radiusScale = this.renderer.getNodeScale() * 0.01;
 
         const slots = nodes
-            ? [...nodes].map(id => this.graph.nodeSlot(id))
+            ? [...nodes].map(id => this.slotOfNode(id))
             : this.graph.activeNodeIds();
         for (const id of slots) {
             if (id < 0) continue;
@@ -493,8 +518,8 @@ export class GraphGPU {
     /**
      * Center the view on a node, optionally zooming to `zoom`.
      */
-    focusNode(id: NodeId, zoom?: number): void {
-        const slot = this.graph.nodeSlot(id);
+    focusNode(id: NodeRef, zoom?: number): void {
+        const slot = this.slotOfNode(id);
         if (slot < 0) return;
         this.camera.setPosition(this.graph.positions[slot * 2], this.graph.positions[slot * 2 + 1]);
         if (zoom !== undefined) this.camera.setZoom(zoom);
@@ -658,17 +683,17 @@ export class GraphGPU {
      * Select nodes (replacing the selection, or adding to it with
      * `additive`). Fires `node:select` / `node:deselect` like clicks.
      */
-    selectNodes(ids: NodeId | NodeId[], additive: boolean = false): void {
+    selectNodes(ids: NodeRef | NodeRef[], additive: boolean = false): void {
         this.controls.selectNodes(this.nodeSlots(ids), additive);
     }
 
     /** Select edges (replacing the selection, or adding to it) */
-    selectEdges(ids: EdgeId | EdgeId[], additive: boolean = false): void {
+    selectEdges(ids: EdgeRef | EdgeRef[], additive: boolean = false): void {
         this.controls.selectEdges(this.edgeSlots(ids), additive);
     }
 
     /** Remove nodes and/or edges from the selection */
-    deselect(nodes: NodeId[] = [], edges: EdgeId[] = []): void {
+    deselect(nodes: NodeRef[] = [], edges: EdgeRef[] = []): void {
         this.controls.deselectNodes(this.nodeSlots(nodes));
         this.controls.deselectEdgeIds(this.edgeSlots(edges));
     }
@@ -688,21 +713,31 @@ export class GraphGPU {
         return [...this.controls.getSelectedEdges()].map(slot => this.graph.edgeHandle(slot));
     }
 
+    /** The slot of a node id or key, or -1 if there's no such node */
+    private slotOfNode(ref: NodeRef): number {
+        return typeof ref === 'string' ? this.graph.nodeSlotByKey(ref) : this.graph.nodeSlot(ref);
+    }
+
+    /** The slot of an edge id or key, or -1 if there's no such edge */
+    private slotOfEdge(ref: EdgeRef): number {
+        return typeof ref === 'string' ? this.graph.edgeSlotByKey(ref) : this.graph.edgeSlot(ref);
+    }
+
     /** Slots of the current nodes among ids (stale ids are dropped) */
-    private nodeSlots(ids: NodeId | NodeId[]): number[] {
+    private nodeSlots(ids: NodeRef | NodeRef[]): number[] {
         const slots: number[] = [];
         for (const id of Array.isArray(ids) ? ids : [ids]) {
-            const slot = this.graph.nodeSlot(id);
+            const slot = this.slotOfNode(id);
             if (slot >= 0) slots.push(slot);
         }
         return slots;
     }
 
     /** Slots of the current edges among ids (stale ids are dropped) */
-    private edgeSlots(ids: EdgeId | EdgeId[]): number[] {
+    private edgeSlots(ids: EdgeRef | EdgeRef[]): number[] {
         const slots: number[] = [];
         for (const id of Array.isArray(ids) ? ids : [ids]) {
-            const slot = this.graph.edgeSlot(id);
+            const slot = this.slotOfEdge(id);
             if (slot >= 0) slots.push(slot);
         }
         return slots;
@@ -735,16 +770,16 @@ export class GraphGPU {
     /**
      * Pin a node: its position is fixed, physics won't move it.
      */
-    pinNode(nodeId: NodeId): void {
-        const slot = this.graph.nodeSlot(nodeId);
+    pinNode(nodeId: NodeRef): void {
+        const slot = this.slotOfNode(nodeId);
         if (slot >= 0) this.layout?.pin(slot);
     }
 
     /**
      * Unpin a node: rejoin the physics simulation.
      */
-    unpinNode(nodeId: NodeId): void {
-        const slot = this.graph.nodeSlot(nodeId);
+    unpinNode(nodeId: NodeRef): void {
+        const slot = this.slotOfNode(nodeId);
         if (slot >= 0) this.layout?.unpin(slot);
     }
 
