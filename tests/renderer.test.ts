@@ -488,3 +488,54 @@ describe('Renderer: init', () => {
         c.remove();
     });
 });
+
+describe('Renderer: layout.type', () => {
+    async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        const h = new GraphGPU({ canvas: c, layout: type ? { type } : undefined });
+        const started = vi.fn();
+        h.on('layout:start', started);
+        await h.init();
+        setup?.(h);
+        for (let i = 0; i < 12; i++) h.put('n', { name: `n${i}` });
+        await flushFrames(2);
+        return { h, c, started };
+    }
+
+    it('starts the configured layout once nodes are added after init()', async () => {
+        const { h, c, started } = await withLayout('force');
+        expect(started).toHaveBeenCalledOnce();
+        h.put('n');
+        await flushFrames(2);
+        expect(started).toHaveBeenCalledOnce(); // only once
+        h.destroy();
+        c.remove();
+    });
+
+    it('applies static layouts', async () => {
+        const { h, c } = await withLayout('circular');
+        const r = Math.hypot(h.positions[0], h.positions[1]);
+        expect(r).toBeGreaterThan(0);
+        expect(Math.hypot(h.positions[6], h.positions[7])).toBeCloseTo(r);
+        h.destroy();
+        c.remove();
+    });
+
+    it('does nothing without a type, or with none', async () => {
+        for (const type of [undefined, 'none'] as const) {
+            const { h, c, started } = await withLayout(type);
+            expect(started).not.toHaveBeenCalled();
+            h.destroy();
+            c.remove();
+        }
+    });
+
+    it('steps aside when a layout is chosen explicitly', async () => {
+        const { h, c, started } = await withLayout('force', (h) => h.applyLayout('grid'));
+        expect(started).not.toHaveBeenCalled();
+        h.destroy();
+        c.remove();
+    });
+});

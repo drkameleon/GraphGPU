@@ -106,7 +106,9 @@ new GraphGPU({
     maxEdges?: number,          // initial capacity (grows automatically), default: 8192
     autoResize?: boolean,       // follow canvas size changes, default: true
     edgeWidth?: number,         // fixed edge width in CSS px (default: scales with node size)
-    layout?: LayoutOptions,     // defaults for every layout, e.g. { type: 'force', useWorker: true }
+    layout?: LayoutOptions,     // defaults for every layout, e.g. { useWorker: true }; with a `type`
+                                // ('force' | 'force-gpu' | 'circular' | 'grid'), that layout also runs
+                                // by itself once there are nodes after init()
     interaction?: {             // all default to true, except lasso
         pan?, zoom?, zoomRange?, dragNodes?, hover?, selection?, multiSelect?, lasso?,
     },
@@ -232,7 +234,7 @@ g.startLayout({
 > **Off the main thread**: `useWorker` runs the CPU layout in a Web Worker, so big layouts don't block the page. Positions are handed back and forth (transferred, not copied) once per frame, and nodes you drag keep their place. If workers aren't available, it quietly runs on the main thread instead.
 > ```typescript
 > g.startLayout({ useWorker: true });
-> // or, for every layout: new GraphGPU({ canvas, layout: { type: 'force', useWorker: true } })
+> // or, for every layout: new GraphGPU({ canvas, layout: { useWorker: true } })
 > ```
 > Works with bundlers (Vite, webpack) and the standalone build. With Vite in dev, add `optimizeDeps: { exclude: ['graphgpu'] }` so the worker file isn't pre-bundled away.
 
