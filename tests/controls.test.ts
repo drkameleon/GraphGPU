@@ -289,6 +289,25 @@ describe('InteractionController: pinch', () => {
 // Lifecycle
 // -----------------------------------------------------------
 
+describe('InteractionController: handler errors', () => {
+    it('keeps going when a handler throws', () => {
+        const report = vi.fn();
+        vi.stubGlobal('reportError', report);
+        const error = new Error('boom');
+        controls.on('node:click', () => { throw error; });
+        const log = record('node:click');
+
+        click(400, 300);
+        expect(log).toEqual(['node:click']);
+        expect(report).toHaveBeenCalledWith(error);
+
+        // The drag ended: moving the pointer no longer drags the node
+        fire('pointermove', 450, 300);
+        expect(graph.positions[a * 2]).toBe(0);
+        vi.unstubAllGlobals();
+    });
+});
+
 describe('InteractionController: lifecycle', () => {
     it('stops reacting after destroy', () => {
         const log = record('node:click');
