@@ -339,6 +339,8 @@ ${FORCE_PARAMS}
 @group(0) @binding(4) var<storage, read> sizes: array<f32>;
 @group(0) @binding(5) var<storage, read_write> forces: array<vec2f>;
 @group(0) @binding(6) var<storage, read> offsets: array<u32>;
+// 1 = pinned: held in place (dragged, or pinned by the app)
+@group(0) @binding(7) var<storage, read> pinned: array<u32>;
 
 const TILE: u32 = 64u;
 var<workgroup> tilePos: array<vec2f, 64>;
@@ -413,6 +415,10 @@ fn cs_integrate(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= params.nodeCount) { return; }
   if (sizes[i] <= 0.0) { return; }
+  if (pinned[i] != 0u) {
+    velocities[i] = vec2f(0.0, 0.0);
+    return;
+  }
 
   let dt = params.timestep;
   let damp = params.damping;

@@ -116,6 +116,7 @@ export class GPUForceLayout {
     private neighborsBuffer!: GPUBuffer;   // CSR adjacency: neighbor ids
     private offsetsBuffer!: GPUBuffer;     // CSR adjacency: per-node start
     private sizesBuffer!: GPUBuffer;
+    private pinnedBuffer!: GPUBuffer;      // per node: 1 = pinned
     private paramsBuffer!: GPUBuffer;
     private readbackBuffer!: GPUBuffer;
 
@@ -180,6 +181,7 @@ export class GPUForceLayout {
                 { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
                 { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
                 { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+                { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
             ],
         });
 
@@ -217,6 +219,7 @@ export class GPUForceLayout {
         this.neighborsBuffer?.destroy();
         this.offsetsBuffer?.destroy();
         this.sizesBuffer?.destroy();
+        this.pinnedBuffer?.destroy();
         this.readbackBuffer?.destroy();
 
         if (this.ownsPositions) {
@@ -247,6 +250,11 @@ export class GPUForceLayout {
             size: nNodes * 4,
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         });
+        this.pinnedBuffer = this.device.createBuffer({
+            size: nNodes * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        });
+        this.pinsDirty = true; // fresh buffer
         this.readbackBuffer = this.device.createBuffer({
             size: nNodes * 2 * 4,
             usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
@@ -293,8 +301,39 @@ export class GPUForceLayout {
                 { binding: 4, resource: { buffer: this.sizesBuffer } },
                 { binding: 5, resource: { buffer: this.forcesBuffer } },
                 { binding: 6, resource: { buffer: this.offsetsBuffer } },
+                { binding: 7, resource: { buffer: this.pinnedBuffer } },
             ],
         });
+    }
+
+    // =========================================================
+    // Pinning
+    // =========================================================
+
+    /** Pinned node slots: not moved by the simulation */
+    private pinned = new Set<number>();
+    private pinsDirty = true;
+
+    /** Hold a node in place (e.g. while it's dragged) */
+    pin(nodeId: number): void {
+        if (this.pinned.has(nodeId)) return;
+        this.pinned.add(nodeId);
+        this.pinsDirty = true;
+    }
+
+    /** Let a node move with the simulation again */
+    unpin(nodeId: number): void {
+        if (this.pinned.delete(nodeId)) this.pinsDirty = true;
+    }
+
+    /** Upload the pinned flags if they changed (n × 4 bytes) */
+    private uploadPins(): void {
+        if (!this.pinsDirty) return;
+        this.pinsDirty = false;
+        const n = this.nodeCapacity;
+        const flags = new Uint32Array(n);
+        for (const id of this.pinned) if (id < n) flags[id] = 1;
+        this.device.queue.writeBuffer(this.pinnedBuffer, 0, flags);
     }
 
     /**
@@ -530,6 +569,7 @@ export class GPUForceLayout {
     private dispatchSteps(steps: number): void {
         const groups = Math.ceil(this.uploadedNodes / WORKGROUP_SIZE);
         if (groups === 0 || steps <= 0) return;
+        this.uploadPins();
 
         const grid = this.usesGrid();
         if (grid) {
@@ -741,6 +781,7 @@ export class GPUForceLayout {
         this.neighborsBuffer?.destroy();
         this.offsetsBuffer?.destroy();
         this.sizesBuffer?.destroy();
+        this.pinnedBuffer?.destroy();
         this.paramsBuffer?.destroy();
         for (const b of [this.cellOf, this.sorted, this.cellCount, this.cellStart, this.cellCursor, this.cellMass]) {
             b?.destroy();

@@ -255,6 +255,31 @@ check('rendering after the GPU layout has no validation errors', afterErr === nu
 layout.destroy();
 
 // -----------------------------------------------------------
+// Pinned nodes stay put while the rest moves
+// -----------------------------------------------------------
+
+{
+    const pg = new Graph({ maxNodes: 64, maxEdges: 64 });
+    for (let i = 0; i < 20; i++) pg.addNode({ tag: 'n', x: Math.cos(i) * 0.3, y: Math.sin(i) * 0.3 });
+    for (let i = 1; i < 20; i++) pg.addEdge({ tag: 'e', source: 0, target: i });
+    const start = pg.positions.slice(0, 40);
+    device.pushErrorScope('validation');
+    const pl = new GPUForceLayout(device, pg, { maxIterations: 1000 });
+    pl.pin(0);
+    pl.pin(7);
+    await pl.step(30);
+    const pinErr = await device.popErrorScope();
+    check('pinning has no validation errors', pinErr === null, pinErr?.message);
+    const still = (i: number) => pg.positions[i * 2] === start[i * 2] && pg.positions[i * 2 + 1] === start[i * 2 + 1];
+    check('pinned nodes stay put', still(0) && still(7), `${pg.positions[0]},${pg.positions[1]}`);
+    check('unpinned nodes move', !still(3) && !still(12));
+    pl.unpin(7);
+    await pl.step(30);
+    check('unpinned nodes move again', !still(7) && still(0));
+    pl.destroy();
+}
+
+// -----------------------------------------------------------
 // Physics: one GPU step vs a plain CPU implementation
 // -----------------------------------------------------------
 // With velocity starting at 0 and no clamping, one step moves each

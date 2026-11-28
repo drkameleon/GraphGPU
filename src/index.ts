@@ -115,6 +115,9 @@ export class GraphGPU {
         );
         if (options.edgeWidth) this.controls.setEdgeWidth(options.edgeWidth);
 
+        // Dragged nodes are held in place by whichever layout runs
+        this.controls.setDragPins(this.dragPins);
+
         // Removed slots get reused: however nodes/edges are removed
         // (here or through getGraph()), don't leave them selected,
         // hovered or dragged
@@ -122,13 +125,13 @@ export class GraphGPU {
             if (type === 'node') {
                 this.controls.forget([id], []);
                 this.renderer.setSelection(id, false);
-                if (this.pins.delete(id)) this.layout?.unpin(id);
+                if (this.pins.delete(id)) this.unpinInLayouts(id);
             } else if (type === 'edge') {
                 this.controls.forget([], [id]);
                 this.renderer.setEdgeSelection(id, false);
             } else {
                 this.controls.forgetAll();
-                for (const slot of this.pins) this.layout?.unpin(slot);
+                for (const slot of this.pins) this.unpinInLayouts(slot);
                 this.pins.clear();
                 this.renderer.clearSelection();
                 this.renderer.clearEdgeSelection();
@@ -557,6 +560,7 @@ export class GraphGPU {
         const config = resolveLayoutOptions<Partial<GPUForceConfig>>(this.options.layout, opts);
         this.gpuLayout = new GPUForceLayout(device, this.graph, config, this.renderer);
         this.wireLayoutEvents(this.gpuLayout);
+        for (const slot of this.pins) this.gpuLayout.pin(slot);
         await this.gpuLayout.start();
     }
 
@@ -862,9 +866,20 @@ export class GraphGPU {
      * that letting go doesn't unpin nodes pinned with pinNode()
      */
     private readonly dragPins: PinnableLayout = {
-        pin: (slot) => this.layout?.pin(slot),
-        unpin: (slot) => { if (!this.pins.has(slot)) this.layout?.unpin(slot); },
+        pin: (slot) => this.pinInLayouts(slot),
+        unpin: (slot) => { if (!this.pins.has(slot)) this.unpinInLayouts(slot); },
     };
+
+    /** Pin a slot in the CPU and GPU layouts (whichever exist) */
+    private pinInLayouts(slot: number): void {
+        this.layout?.pin(slot);
+        this.gpuLayout?.pin(slot);
+    }
+
+    private unpinInLayouts(slot: number): void {
+        this.layout?.unpin(slot);
+        this.gpuLayout?.unpin(slot);
+    }
 
     /**
      * Pin a node: its position is fixed, physics won't move it.
@@ -875,7 +890,7 @@ export class GraphGPU {
         const slot = this.slotOfNode(nodeId);
         if (slot < 0) return;
         this.pins.add(slot);
-        this.layout?.pin(slot);
+        this.pinInLayouts(slot);
     }
 
     /**
@@ -884,7 +899,7 @@ export class GraphGPU {
     unpinNode(nodeId: NodeRef): void {
         const slot = this.slotOfNode(nodeId);
         if (slot < 0 || !this.pins.delete(slot)) return;
-        this.layout?.unpin(slot);
+        this.unpinInLayouts(slot);
     }
 
     /** Whether a node is pinned */
