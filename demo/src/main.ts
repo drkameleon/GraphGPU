@@ -240,12 +240,7 @@ createApp({
 
         function saveEdit(): void {
             if (!g || editModal.nodeId === null) return;
-            const graph = g.getGraph();
-            const slot = graph.nodeSlot(editModal.nodeId);
-            if (slot < 0) return;
-            for (const [key, val] of Object.entries(editModal.properties)) {
-                graph.setNodeProperty(slot, key, val);
-            }
+            if (!g.update(editModal.nodeId, { properties: editModal.properties })) return;
             const updated = g.what(editModal.nodeId);
             if (updated) selectedNode.value = { ...updated };
             editModal.open = false;

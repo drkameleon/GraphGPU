@@ -481,3 +481,67 @@ describe('GraphGPU: external keys', () => {
         expect(selected.mock.calls[0][0].target.key).toBe('k');
     });
 });
+
+describe('GraphGPU: updates', () => {
+    const color = (id: number) => [...g.colors.subarray(id * 4, id * 4 + 3)];
+
+    it('merges or replaces node properties', () => {
+        g.update(1, { properties: { role: 'x' } });
+        expect(g.what(1)!.properties).toEqual({ name: 'n1', role: 'x' });
+        g.update(1, { properties: { role: 'y' }, replaceProperties: true });
+        expect(g.what(1)!.properties).toEqual({ role: 'y' });
+    });
+
+    it('recolors on a tag change, unless the color was set explicitly', () => {
+        const before = color(1);
+        g.update(1, { tag: 'other' });
+        expect(g.what(1)!.tag).toBe('other');
+        expect(color(1)).not.toEqual(before);
+        expect(color(1)).toEqual(color(g.put('other')));
+
+        g.update(2, { color: '#ff0000' });
+        expect(color(2)).toEqual([1, 0, 0]);
+        g.update(2, { tag: 'other' });
+        expect(color(2)).toEqual([1, 0, 0]);
+        g.update(2, { color: null });
+        expect(color(2)).toEqual(color(1));
+    });
+
+    it('moves and resizes nodes', () => {
+        g.update(3, { x: 5 });
+        expect(g.what(3)!.x).toBe(5);
+        g.update(3, { y: -2, size: 9 });
+        expect(g.what(3)).toMatchObject({ x: 5, y: -2, size: 9 });
+    });
+
+    it('updates edges', () => {
+        const graph = g.getGraph();
+        expect(g.updateEdge(0, { tag: 'rel', weight: 3, properties: { since: 1 } })).toBe(true);
+        expect(g.edge(0)).toMatchObject({ tag: 'rel', weight: 3, properties: { since: 1 } });
+        const tagged = [...graph.edgeColors.subarray(0, 3)];
+        g.updateEdge(0, { color: '#00ff00' });
+        expect([...graph.edgeColors.subarray(0, 3)]).toEqual([0, 1, 0]);
+        g.setPalette('vibrant'); // explicit colors survive palette switches
+        expect([...graph.edgeColors.subarray(0, 3)]).toEqual([0, 1, 0]);
+        g.updateEdge(0, { color: null });
+        expect([...graph.edgeColors.subarray(0, 3)]).not.toEqual([0, 1, 0]);
+        expect(tagged).toHaveLength(3);
+    });
+
+    it('returns false for missing nodes and edges', () => {
+        g.unput(4);
+        expect(g.update(4, { size: 1 })).toBe(false);
+        expect(g.update('nope', { size: 1 })).toBe(false);
+        expect(g.updateEdge(999, { weight: 1 })).toBe(false);
+    });
+
+    it('upserts by key', () => {
+        const before = g.nodeCount;
+        const a = g.upsert('n:1', 'Person', { name: 'Alice' });
+        expect(g.nodeCount).toBe(before + 1);
+        const b = g.upsert('n:1', 'Person', { age: 30 }, { size: 20 });
+        expect(b).toBe(a);
+        expect(g.nodeCount).toBe(before + 1);
+        expect(g.what('n:1')).toMatchObject({ size: 20, properties: { name: 'Alice', age: 30 } });
+    });
+});
