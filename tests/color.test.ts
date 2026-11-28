@@ -2,7 +2,7 @@
 // graphGPU - Color & Palette tests
 // ============================================================
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
     parseColor, rgbaToHex, luminance,
     idealForeground, darken, lighten, writeColorToBuffer,
@@ -42,9 +42,67 @@ describe('parseColor', () => {
         expect(parseColor({ r: 0, g: 0, b: 0, a: 0 })).toEqual([0, 0, 0, 0]);
     });
 
-    it('falls back to white for unknown strings', () => {
+    it('falls back to white for unknown strings, warning once', () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         expect(parseColor('not-a-color')).toEqual([1, 1, 1, 1]);
+        expect(parseColor('not-a-color')).toEqual([1, 1, 1, 1]);
+        expect(parseColor('#ggg')).toEqual([1, 1, 1, 1]);
+        expect(parseColor('rgb(1, 2)')).toEqual([1, 1, 1, 1]);
+        expect(warn).toHaveBeenCalledTimes(3);
     });
+
+    it('parses #rgba', () => {
+        expect(parseColor('#f008')).toEqual([1, 0, 0, 0x88 / 255]);
+    });
+
+    it('is case-insensitive', () => {
+        expect(parseColor('#FF0000')).toEqual([1, 0, 0, 1]);
+        expect(parseColor('RGB(0, 0, 255)')).toEqual([0, 0, 1, 1]);
+    });
+
+    it('parses modern and percentage rgb() syntax', () => {
+        expect(parseColor('rgb(255 0 0 / 50%)')).toEqual([1, 0, 0, 0.5]);
+        expect(parseColor('rgb(100%, 50%, 0%)')).toEqual([1, 0.5, 0, 1]);
+        expect(parseColor('rgba(0 0 255 / .25)')).toEqual([0, 0, 1, 0.25]);
+        expect(parseColor('rgb(127.5, 0, 0)')[0]).toBeCloseTo(0.5);
+    });
+
+    it('parses hsl() and hsla()', () => {
+        const close = (a: number[], b: number[]) => a.forEach((v, i) => expect(v).toBeCloseTo(b[i]));
+        close(parseColor('hsl(0, 100%, 50%)'), [1, 0, 0, 1]);
+        close(parseColor('hsl(120 100% 50%)'), [0, 1, 0, 1]);
+        close(parseColor('hsla(240, 100%, 50%, 0.3)'), [0, 0, 1, 0.3]);
+        close(parseColor('hsl(0.5turn 100% 50% / 50%)'), [0, 1, 1, 0.5]);
+        close(parseColor('hsl(0, 0%, 50%)'), [0.5, 0.5, 0.5, 1]);
+    });
+
+    it('parses transparent', () => {
+        expect(parseColor('transparent')).toEqual([0, 0, 0, 0]);
+    });
+
+    it('resolves anything else through a canvas, when there is one', () => {
+        // A 2D context that knows one named color, and ignores the rest
+        let fill = '#000000';
+        const ctx = {
+            get fillStyle() { return fill; },
+            set fillStyle(v: string) {
+                if (v === 'tomato') fill = '#ff6347';
+                else if (v === '#000') fill = '#000000';
+                else if (v === '#fff') fill = '#ffffff';
+            },
+        };
+        vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
+        const [r, g, b, a] = parseColor('Tomato');
+        expect([r, b, a]).toEqual([1, 71 / 255, 1]);
+        expect(g).toBeCloseTo(99 / 255);
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        expect(parseColor('nonsense')).toEqual([1, 1, 1, 1]);
+    });
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
 
 describe('color helpers', () => {
