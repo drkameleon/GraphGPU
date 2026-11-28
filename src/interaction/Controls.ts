@@ -806,7 +806,14 @@ export class InteractionController {
         if (!handlers) return;
         const event = { type, target, originalEvent };
         for (const handler of handlers) {
-            handler(event);
+            // A throwing handler must neither skip the other handlers
+            // nor break off whatever emitted the event (e.g. leaving
+            // a drag active after pointerup)
+            try {
+                handler(event);
+            } catch (err) {
+                reportHandlerError(err);
+            }
         }
     }
 
@@ -815,4 +822,15 @@ export class InteractionController {
         this.detach();
         this.listeners.clear();
     }
+}
+
+/**
+ * Report an error thrown by an event handler without throwing it:
+ * as an uncaught error where supported (window.onerror, devtools),
+ * otherwise on the console.
+ */
+function reportHandlerError(err: unknown): void {
+    const report = (globalThis as { reportError?: (e: unknown) => void }).reportError;
+    if (typeof report === 'function') report(err);
+    else console.error(err);
 }
