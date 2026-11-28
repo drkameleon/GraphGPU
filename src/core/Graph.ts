@@ -231,7 +231,8 @@ export class Graph {
 
         // Metadata
         this.nodeTags[id] = input.tag;
-        this.nodeProperties[id] = input.properties ?? {};
+        // Own copy: never shared with the caller or other nodes
+        this.nodeProperties[id] = input.properties ? { ...input.properties } : {};
 
         this.dirtyNodes = true;
         this.dirtyNodeAttributes = true;
@@ -407,7 +408,8 @@ export class Graph {
         this.edgeWeights[id] = input.weight ?? 1.0;
 
         this.edgeTags[id] = input.tag;
-        this.edgeProperties[id] = input.properties ?? {};
+        // Own copy: link() batches would otherwise share one object
+        this.edgeProperties[id] = input.properties ? { ...input.properties } : {};
 
         // Assign edge color from palette based on tag
         if (input.tag) {

@@ -148,6 +148,23 @@ describe('Graph: edges', () => {
         expect(g.getNodeEdgeIds(5)).toEqual([]);
     });
 
+    it('keeps its own copy of properties', () => {
+        const g = new Graph();
+        const props = { name: 'a' };
+        const a = g.addNode({ tag: 'n', properties: props });
+        const b = g.addNode({ tag: 'n', properties: props });
+        g.getNode(a)!.properties.name = 'changed';
+        expect(g.getNode(b)!.properties.name).toBe('a');
+        expect(props.name).toBe('a');
+
+        const shared = { since: 2020 };
+        const e1 = g.addEdge({ tag: 'e', source: a, target: b, properties: shared });
+        const e2 = g.addEdge({ tag: 'e', source: b, target: a, properties: shared });
+        g.getEdge(e1)!.properties.since = 2024;
+        expect(g.getEdge(e2)!.properties.since).toBe(2020);
+        expect(shared.since).toBe(2020);
+    });
+
     it('stores source, target, tag, weight and properties', () => {
         const g = new Graph();
         const a = g.addNode({ tag: 'n' });
