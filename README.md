@@ -141,6 +141,8 @@ new GraphGPU({
 | `tags()` | All node tags |
 | `nodeCount` / `edgeCount` | Number of nodes / edges |
 
+Node and edge ids are never reused: once a node is removed, its id stops working (calls with it are ignored, `link()` throws), even after a new node takes its place in the buffers. `getGraph()` works with buffer slots instead: convert with `graph.nodeSlot(id)` / `graph.nodeHandle(slot)`.
+
 #### Layout
 
 | Method | Description |

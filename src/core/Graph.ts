@@ -21,6 +21,19 @@ const GROWTH_FACTOR = 2;
 const DEFAULT_MAX_NODES = 4096;
 const DEFAULT_MAX_EDGES = 8192;
 
+// -----------------------------------------------------------
+// Handles: slot + generation
+// -----------------------------------------------------------
+// Slots get reused after removals, so public ids carry the slot's
+// generation (bumped on every removal): id = slot + gen × SLOT_SPAN.
+// A slot's first id is the slot itself. Kept below 2^53 (exact in
+// a JS number), so no bit ops: plain multiply / modulo.
+
+/** Max node/edge slots (2^26 ≈ 67M) */
+export const SLOT_SPAN = 2 ** 26;
+/** Generations wrap after 2^27 reuses of one slot */
+const GEN_SPAN = 2 ** 27;
+
 function growBuffer<T extends Float32Array | Uint32Array | Uint8Array>(
     old: T,
     newLength: number,
@@ -65,6 +78,9 @@ export class Graph {
     /** 1 if a node's color was set explicitly (kept on palette changes) */
     private customColor: Uint8Array;
 
+    /** Per-slot generation, bumped when the slot's node is removed */
+    private nodeGen: Uint32Array;
+
     // --- Node metadata (not uploaded to GPU) ---
     private nodeTags: string[];
     private nodeProperties: Record<string, unknown>[];
@@ -83,6 +99,9 @@ export class Graph {
     private edgeCount: number = 0;     // slots in use (highest id + 1)
     private liveEdges: number = 0;     // active edges
     private edgeCapacity: number;
+
+    /** Per-slot generation, bumped when the slot's edge is removed */
+    private edgeGen: Uint32Array;
 
     // --- Free lists for reuse after deletion ---
     private freeNodes: NodeId[] = [];
@@ -155,6 +174,7 @@ export class Graph {
         this.colors = new Float32Array(this.nodeCapacity * 4);
         this.sizes = new Float32Array(this.nodeCapacity);
         this.customColor = new Uint8Array(this.nodeCapacity);
+        this.nodeGen = new Uint32Array(this.nodeCapacity);
         this.nodeTags = new Array(this.nodeCapacity);
         this.nodeProperties = new Array(this.nodeCapacity);
 
@@ -162,6 +182,7 @@ export class Graph {
         this.edgeIndices = new Uint32Array(this.edgeCapacity * 2);
         this.edgeWeights = new Float32Array(this.edgeCapacity);
         this.edgeColors = new Float32Array(this.edgeCapacity * 3);
+        this.edgeGen = new Uint32Array(this.edgeCapacity);
         this.edgeTags = new Array(this.edgeCapacity);
         this.edgeProperties = new Array(this.edgeCapacity);
 
@@ -189,6 +210,38 @@ export class Graph {
     private notifyRemoval(type: 'node' | 'edge' | 'clear', id: number): void {
         const listeners = this.removalListeners;
         for (let i = 0; i < listeners.length; i++) listeners[i](type, id);
+    }
+
+    // =========================================================
+    // Handles
+    // =========================================================
+    // Graph methods take and return slot indices. The ids handed out
+    // by GraphGPU (and in Node / Edge views) are handles: the slot
+    // plus its generation, so ids of removed nodes/edges stay dead
+    // even once their slot is reused.
+
+    /** The id of the node currently in a slot */
+    nodeHandle(slot: number): NodeId {
+        return slot + this.nodeGen[slot] * SLOT_SPAN;
+    }
+
+    /** The slot of a node id, or -1 if it's not a current node */
+    nodeSlot(id: NodeId): number {
+        if (!Number.isInteger(id) || id < 0) return -1;
+        const slot = id % SLOT_SPAN;
+        return this.isNodeActive(slot) && this.nodeHandle(slot) === id ? slot : -1;
+    }
+
+    /** The id of the edge currently in a slot */
+    edgeHandle(slot: number): EdgeId {
+        return slot + this.edgeGen[slot] * SLOT_SPAN;
+    }
+
+    /** The slot of an edge id, or -1 if it's not a current edge */
+    edgeSlot(id: EdgeId): number {
+        if (!Number.isInteger(id) || id < 0) return -1;
+        const slot = id % SLOT_SPAN;
+        return this.isEdgeActive(slot) && this.edgeHandle(slot) === id ? slot : -1;
     }
 
     // =========================================================
@@ -230,6 +283,7 @@ export class Graph {
             id = free;
         } else {
             id = this.nodeCount;
+            if (id >= SLOT_SPAN) throw new RangeError(`graphGPU: more than ${SLOT_SPAN} nodes`);
             if (id >= this.nodeCapacity) {
                 this.growNodes();
             }
@@ -298,6 +352,7 @@ export class Graph {
         // Clear metadata
         this.nodeTags[id] = undefined!;
         this.nodeProperties[id] = undefined!;
+        this.nodeGen[id] = (this.nodeGen[id] + 1) % GEN_SPAN;
 
         this.freeNodes.push(id);
         this.liveNodes--;
@@ -319,7 +374,7 @@ export class Graph {
     getNode(id: NodeId): Node | null {
         if (id < 0 || id >= this.nodeCount || this.nodeTags[id] === undefined) return null;
         return {
-            id,
+            id: this.nodeHandle(id),
             tag: this.nodeTags[id],
             x: this.positions[id * 2],
             y: this.positions[id * 2 + 1],
@@ -423,6 +478,7 @@ export class Graph {
             id = free;
         } else {
             id = this.edgeCount;
+            if (id >= SLOT_SPAN) throw new RangeError(`graphGPU: more than ${SLOT_SPAN} edges`);
             if (id >= this.edgeCapacity) {
                 this.growEdges();
             }
@@ -501,6 +557,7 @@ export class Graph {
         this.edgeWeights[id] = 0;
         this.edgeTags[id] = undefined!;
         this.edgeProperties[id] = undefined!;
+        this.edgeGen[id] = (this.edgeGen[id] + 1) % GEN_SPAN;
 
         this.freeEdges.push(id);
         this.liveEdges--;
@@ -565,10 +622,10 @@ export class Graph {
     getEdge(id: EdgeId): Edge | null {
         if (id < 0 || id >= this.edgeCount || this.edgeTags[id] === undefined) return null;
         return {
-            id,
+            id: this.edgeHandle(id),
             tag: this.edgeTags[id],
-            source: this.edgeIndices[id * 2],
-            target: this.edgeIndices[id * 2 + 1],
+            source: this.nodeHandle(this.edgeIndices[id * 2]),
+            target: this.nodeHandle(this.edgeIndices[id * 2 + 1]),
             weight: this.edgeWeights[id],
             properties: this.edgeProperties[id],
         };
@@ -655,6 +712,13 @@ export class Graph {
     /** Clear entire graph */
     clear(): void {
         this.notifyRemoval('clear', -1);
+        // Retire the ids of everything that's still there
+        for (let id = 0; id < this.nodeCount; id++) {
+            if (this.nodeTags[id] !== undefined) this.nodeGen[id] = (this.nodeGen[id] + 1) % GEN_SPAN;
+        }
+        for (let id = 0; id < this.edgeCount; id++) {
+            if (this.edgeTags[id] !== undefined) this.edgeGen[id] = (this.edgeGen[id] + 1) % GEN_SPAN;
+        }
         this.nodeCount = 0;
         this.edgeCount = 0;
         this.liveNodes = 0;
@@ -727,6 +791,7 @@ export class Graph {
         this.colors = growBuffer(this.colors, newCapacity * 4);
         this.sizes = growBuffer(this.sizes, newCapacity);
         this.customColor = growBuffer(this.customColor, newCapacity);
+        this.nodeGen = growBuffer(this.nodeGen, newCapacity);
         this.nodeTags.length = newCapacity;
         this.nodeProperties.length = newCapacity;
         this.nodeCapacity = newCapacity;
@@ -737,6 +802,7 @@ export class Graph {
         this.edgeIndices = growBuffer(this.edgeIndices, newCapacity * 2);
         this.edgeWeights = growBuffer(this.edgeWeights, newCapacity);
         this.edgeColors = growBuffer(this.edgeColors, newCapacity * 3);
+        this.edgeGen = growBuffer(this.edgeGen, newCapacity);
         this.edgeTags.length = newCapacity;
         this.edgeProperties.length = newCapacity;
         this.edgeCapacity = newCapacity;

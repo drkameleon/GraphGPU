@@ -182,7 +182,7 @@ describe('GraphGPU: selection', () => {
 
         // The slot gets reused: the new node isn't selected
         const id = g.put('n', { name: 'new' });
-        expect(id).toBe(5);
+        expect(g.getGraph().nodeSlot(id)).toBe(5);
         expect(g.getSelectedNodes()).toEqual([]);
     });
 
@@ -198,7 +198,7 @@ describe('GraphGPU: selection', () => {
         expect(g.getSelectedEdges()).toEqual([]);
         expect(selectionData()[5]).toBe(0);
 
-        expect(g.put('n', { name: 'new' })).toBe(5);
+        expect(g.getGraph().nodeSlot(g.put('n', { name: 'new' }))).toBe(5);
         expect(g.getSelectedNodes()).toEqual([6]);
         g.getGraph().clear();
         expect(g.getSelectedNodes()).toEqual([]);
@@ -367,5 +367,63 @@ describe('GraphGPU: properties', () => {
         const [e1, e2] = g.link(0, 'knows', [1, 2], { since: 2020 });
         g.getGraph().getEdge(e1)!.properties.since = 2024;
         expect(g.getGraph().getEdge(e2)!.properties.since).toBe(2020);
+    });
+});
+
+describe('GraphGPU: stale ids', () => {
+    it('never hands out the id of a removed node again', () => {
+        g.unput(5);
+        const id = g.put('n', { name: 'new' });
+        expect(g.getGraph().nodeSlot(id)).toBe(5); // same slot...
+        expect(id).not.toBe(5);                    // ...new id
+        expect(g.what(5)).toBeNull();
+        expect(g.what(id)!.properties.name).toBe('new');
+        expect(g.what(id)!.id).toBe(id);
+    });
+
+    it('ignores stale ids instead of acting on whatever reused the slot', () => {
+        g.unput(5);
+        const id = g.put('n', { name: 'new' });
+        g.unput(5);
+        expect(g.what(id)).not.toBeNull();
+        expect(g.related(5)).toEqual([]);
+        expect(g.edges(5)).toEqual([]);
+        g.selectNodes([5]);
+        expect(g.getSelectedNodes()).toEqual([]);
+        expect(() => g.link(5, 'e', 0)).toThrow(RangeError);
+    });
+
+    it('does the same for edges', () => {
+        g.unlink(3);
+        const [e] = g.link(0, 'e', 7);
+        expect(g.getGraph().edgeSlot(e)).toBe(3);
+        expect(e).not.toBe(3);
+        g.unlink(3);
+        expect(g.edgeCount).toBe(19);
+        g.selectEdges([e]);
+        expect(g.getSelectedEdges()).toEqual([e]);
+    });
+
+    it('reports current ids in views and events', () => {
+        g.unput(5);
+        const id = g.put('n', { name: 'new' });
+        const [e] = g.link(id, 'e', 0);
+        const edge = g.edges(id)[0];
+        expect(edge.id).toBe(e);
+        expect(edge.source).toBe(id);
+        expect(g.related(0).map(n => n.id)).toContain(id);
+
+        const selected = vi.fn();
+        g.on('node:select', selected);
+        g.selectNodes(id);
+        expect(selected.mock.calls[0][0].target.id).toBe(id);
+        expect(g.getSelectedNodes()).toEqual([id]);
+    });
+
+    it('retires every id on clear()', () => {
+        g.clear();
+        const id = g.put('n', { name: 'new' });
+        expect(id).not.toBe(0);
+        expect(g.what(0)).toBeNull();
     });
 });

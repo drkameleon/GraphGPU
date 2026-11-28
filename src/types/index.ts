@@ -5,10 +5,14 @@
 // All data lives in flat typed arrays (SoA layout).
 // ============================================================
 
-/** Opaque numeric handle into the node buffer */
+/**
+ * Opaque numeric node handle. Ids of removed nodes never come back:
+ * once a node is gone its id is ignored (or rejected), even after
+ * its buffer slot is reused by a new node.
+ */
 export type NodeId = number;
 
-/** Opaque numeric handle into the edge buffer */
+/** Opaque numeric edge handle (like NodeId, never reused) */
 export type EdgeId = number;
 
 // -----------------------------------------------------------
