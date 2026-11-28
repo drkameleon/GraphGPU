@@ -160,8 +160,9 @@ Node and edge ids are never reused: once a node is removed, its id stops working
 | `stopGPULayout()` | Stop and destroy GPU layout resources |
 | `applyLayout('circular' \| 'grid', opts?)` | Arrange nodes instantly (grouped by tag), no simulation |
 | `setAnimated(bool)` | Enable live physics mode (layout never auto-stops) |
-| `pinNode(nodeId)` | Pin a node (excluded from physics, position set manually) |
+| `pinNode(nodeId)` | Pin a node (excluded from physics, position set manually); kept across layout restarts until unpinned or removed |
 | `unpinNode(nodeId)` | Unpin a node (rejoin physics simulation) |
+| `isPinned(nodeId)` / `getPinnedNodes()` | Whether a node is pinned / the pinned nodes |
 | `fitView(padding?, nodes?)` | Fit camera to show all nodes (or just `nodes`, e.g. the selection) |
 | `focusNode(id, zoom?)` | Center the camera on a node, optionally zooming |
 | `setView(x, y, zoom?)` / `getView()` / `resetView()` | Set / read / reset the camera |
