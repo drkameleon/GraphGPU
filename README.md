@@ -129,7 +129,7 @@ new GraphGPU({
 |--------|-------------|
 | `put(tag, properties?, opts?)` | Add a node with a tag and optional properties (`opts`: `x`, `y`, `size`, `color`) |
 | `putMany(tag, items)` | Add many nodes at once |
-| `link(source, tag, target)` | Add an edge (supports arrays for batch linking) |
+| `link(source, tag, target)` | Add an edge (supports arrays for batch linking); throws if an endpoint doesn't exist |
 | `unput(nodeId)` | Remove a node and its connected edges |
 | `unlink(edgeId)` | Remove an edge |
 | `clear()` | Remove everything |

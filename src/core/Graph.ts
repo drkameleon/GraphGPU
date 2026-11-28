@@ -381,8 +381,11 @@ export class Graph {
     // Edge operations
     // =========================================================
 
-    /** Add an edge, returns its ID */
+    /** Add an edge, returns its ID. Both endpoints must be active nodes. */
     addEdge(input: EdgeInput): EdgeId {
+        this.checkEndpoint(input.source, 'source');
+        this.checkEndpoint(input.target, 'target');
+
         let id: EdgeId;
 
         const free = popFreeSlot(this.freeEdges, this.edgeTags, this.edgeCount);
@@ -427,6 +430,16 @@ export class Graph {
 
         this.dirtyEdges = true;
         return id;
+    }
+
+    /**
+     * Edges to nodes that don't exist (yet, or anymore) would come
+     * alive once their slot gets (re)used, attached to some other node
+     */
+    private checkEndpoint(id: NodeId, which: string): void {
+        if (!Number.isInteger(id) || !this.isNodeActive(id)) {
+            throw new RangeError(`graphGPU: edge ${which} ${id} is not an existing node`);
+        }
     }
 
     /** Batch-add edges */
