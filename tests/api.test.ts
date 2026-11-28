@@ -361,3 +361,11 @@ describe('GraphGPU: linking', () => {
         expect(g.edgeCount).toBe(before);
     });
 });
+
+describe('GraphGPU: properties', () => {
+    it('gives every edge of a link() batch its own properties', () => {
+        const [e1, e2] = g.link(0, 'knows', [1, 2], { since: 2020 });
+        g.getGraph().getEdge(e1)!.properties.since = 2024;
+        expect(g.getGraph().getEdge(e2)!.properties.since).toBe(2020);
+    });
+});
