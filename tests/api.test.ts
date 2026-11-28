@@ -545,3 +545,56 @@ describe('GraphGPU: updates', () => {
         expect(g.what('n:1')).toMatchObject({ size: 20, properties: { name: 'Alice', age: 30 } });
     });
 });
+
+describe('GraphGPU: pins', () => {
+    const pos = (id: number) => [g.positions[id * 2], g.positions[id * 2 + 1]];
+
+    it('keeps pins made before any layout, and across restarts', () => {
+        g.pinNode(3);
+        const before = pos(3);
+        g.stepLayout(20);
+        expect(pos(3)).toEqual(before);
+        g.startLayout();
+        g.stopLayout();
+        g.stepLayout(20);
+        expect(pos(3)).toEqual(before);
+        expect(g.isPinned(3)).toBe(true);
+        expect(g.getPinnedNodes()).toEqual([3]);
+
+        g.unpinNode(3);
+        expect(g.isPinned(3)).toBe(false);
+        g.stepLayout(20);
+        expect(pos(3)).not.toEqual(before);
+    });
+
+    it("doesn't pin whatever reuses a removed node's slot", () => {
+        g.pinNode(3);
+        g.unput(3);
+        expect(g.getPinnedNodes()).toEqual([]);
+        const id = g.put('n', { name: 'new' });
+        expect(g.isPinned(id)).toBe(false);
+        g.link(id, 'e', 4);
+        const before = pos(id % 2 ** 26);
+        g.stepLayout(20);
+        expect(pos(id % 2 ** 26)).not.toEqual(before);
+    });
+
+    it('forgets pins on clear()', () => {
+        g.pinNode(1);
+        g.clear();
+        expect(g.getPinnedNodes()).toEqual([]);
+    });
+
+    it("isn't undone by dragging in animated mode", () => {
+        g.pinNode(2);
+        g.setAnimated(true);
+        const controls = (g as unknown as { dragPins: { pin(n: number): void; unpin(n: number): void } }).dragPins;
+        controls.pin(2);
+        controls.unpin(2); // letting go of the dragged node
+        expect(g.isPinned(2)).toBe(true);
+        const before = pos(2);
+        g.stepLayout(20);
+        expect(pos(2)).toEqual(before);
+        g.setAnimated(false);
+    });
+});

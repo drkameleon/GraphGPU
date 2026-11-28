@@ -11,7 +11,7 @@ import type {
 import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
 import { Camera } from './core/Camera';
-import { InteractionController } from './interaction/Controls';
+import { InteractionController, type PinnableLayout } from './interaction/Controls';
 import { ForceLayout } from './layout/ForceLayout';
 import { GPUForceLayout, type GPUForceConfig } from './layout/GPUForceLayout';
 import { resolveLayoutOptions } from './layout/options';
@@ -60,6 +60,8 @@ export class GraphGPU {
     private camera: Camera;
     private controls: InteractionController;
     private layout: ForceLayout | WorkerForceLayout | null = null;
+    /** Slots of the nodes pinned with pinNode() (handed to every layout) */
+    private pins = new Set<number>();
     private gpuLayout: GPUForceLayout | null = null;
 
     private canvas: HTMLCanvasElement;
@@ -120,11 +122,14 @@ export class GraphGPU {
             if (type === 'node') {
                 this.controls.forget([id], []);
                 this.renderer.setSelection(id, false);
+                if (this.pins.delete(id)) this.layout?.unpin(id);
             } else if (type === 'edge') {
                 this.controls.forget([], [id]);
                 this.renderer.setEdgeSelection(id, false);
             } else {
                 this.controls.forgetAll();
+                for (const slot of this.pins) this.layout?.unpin(slot);
+                this.pins.clear();
                 this.renderer.clearSelection();
                 this.renderer.clearEdgeSelection();
             }
@@ -473,7 +478,7 @@ export class GraphGPU {
 
         if (wasAnimated) {
             this.layout.setAnimated(true);
-            this.controls.setAnimatedMode(true, this.layout);
+            this.controls.setAnimatedMode(true, this.dragPins);
         } else {
             this.layout.start();
         }
@@ -486,6 +491,8 @@ export class GraphGPU {
             ? new WorkerForceLayout(this.graph, opts)
             : new ForceLayout(this.graph, opts);
         this.wireLayoutEvents(layout);
+        // Pins outlive layouts
+        for (const slot of this.pins) layout.pin(slot);
         return layout;
     }
 
@@ -847,15 +854,28 @@ export class GraphGPU {
         // The CPU layout drives animated mode: don't run both
         if (enabled) this.stopGPULayout();
         this.layout.setAnimated(enabled);
-        this.controls.setAnimatedMode(enabled, this.layout);
+        this.controls.setAnimatedMode(enabled, this.dragPins);
     }
 
     /**
+     * What dragging pins in animated mode: the current layout, except
+     * that letting go doesn't unpin nodes pinned with pinNode()
+     */
+    private readonly dragPins: PinnableLayout = {
+        pin: (slot) => this.layout?.pin(slot),
+        unpin: (slot) => { if (!this.pins.has(slot)) this.layout?.unpin(slot); },
+    };
+
+    /**
      * Pin a node: its position is fixed, physics won't move it.
+     * Pins last until unpinned or the node is removed, across layout
+     * restarts (and before any layout exists).
      */
     pinNode(nodeId: NodeRef): void {
         const slot = this.slotOfNode(nodeId);
-        if (slot >= 0) this.layout?.pin(slot);
+        if (slot < 0) return;
+        this.pins.add(slot);
+        this.layout?.pin(slot);
     }
 
     /**
@@ -863,7 +883,18 @@ export class GraphGPU {
      */
     unpinNode(nodeId: NodeRef): void {
         const slot = this.slotOfNode(nodeId);
-        if (slot >= 0) this.layout?.unpin(slot);
+        if (slot < 0 || !this.pins.delete(slot)) return;
+        this.layout?.unpin(slot);
+    }
+
+    /** Whether a node is pinned */
+    isPinned(nodeId: NodeRef): boolean {
+        return this.pins.has(this.slotOfNode(nodeId));
+    }
+
+    /** Ids of the pinned nodes */
+    getPinnedNodes(): NodeId[] {
+        return [...this.pins].map(slot => this.graph.nodeHandle(slot));
     }
 
     // =========================================================
