@@ -103,6 +103,12 @@ export class Graph {
     /** Per-slot generation, bumped when the slot's edge is removed */
     private edgeGen: Uint32Array;
 
+    // --- External keys: key → slot, and each slot's key ---
+    private nodeKeyIndex = new Map<string, number>();
+    private nodeKeys: (string | undefined)[] = [];
+    private edgeKeyIndex = new Map<string, number>();
+    private edgeKeys: (string | undefined)[] = [];
+
     // --- Free lists for reuse after deletion ---
     private freeNodes: NodeId[] = [];
     private freeEdges: EdgeId[] = [];
@@ -244,6 +250,32 @@ export class Graph {
         return this.isEdgeActive(slot) && this.edgeHandle(slot) === id ? slot : -1;
     }
 
+    /** The slot of the node with an external key, or -1 */
+    nodeSlotByKey(key: string): number {
+        return this.nodeKeyIndex.get(key) ?? -1;
+    }
+
+    /** The slot of the edge with an external key, or -1 */
+    edgeSlotByKey(key: string): number {
+        return this.edgeKeyIndex.get(key) ?? -1;
+    }
+
+    /** A node's external key, if it has one */
+    getNodeKey(slot: number): string | undefined {
+        return this.nodeKeys[slot];
+    }
+
+    /** An edge's external key, if it has one */
+    getEdgeKey(slot: number): string | undefined {
+        return this.edgeKeys[slot];
+    }
+
+    private checkKey(index: Map<string, number>, key: string | undefined, what: string): void {
+        if (key === undefined) return;
+        if (typeof key !== 'string') throw new TypeError(`graphGPU: ${what} key must be a string`);
+        if (index.has(key)) throw new RangeError(`graphGPU: ${what} key "${key}" already exists`);
+    }
+
     // =========================================================
     // Node operations
     // =========================================================
@@ -276,6 +308,7 @@ export class Graph {
 
     /** Add a node, returns its ID */
     addNode(input: NodeInput): NodeId {
+        this.checkKey(this.nodeKeyIndex, input.key, 'node');
         let id: NodeId;
 
         const free = popFreeSlot(this.freeNodes, this.nodeTags, this.nodeCount);
@@ -315,6 +348,10 @@ export class Graph {
         this.nodeTags[id] = input.tag;
         // Own copy: never shared with the caller or other nodes
         this.nodeProperties[id] = input.properties ? { ...input.properties } : {};
+        if (input.key !== undefined) {
+            this.nodeKeys[id] = input.key;
+            this.nodeKeyIndex.set(input.key, id);
+        }
 
         this.dirtyNodes = true;
         this.dirtyNodeAttributes = true;
@@ -352,6 +389,11 @@ export class Graph {
         // Clear metadata
         this.nodeTags[id] = undefined!;
         this.nodeProperties[id] = undefined!;
+        const key = this.nodeKeys[id];
+        if (key !== undefined) {
+            this.nodeKeyIndex.delete(key);
+            this.nodeKeys[id] = undefined;
+        }
         this.nodeGen[id] = (this.nodeGen[id] + 1) % GEN_SPAN;
 
         this.freeNodes.push(id);
@@ -375,6 +417,7 @@ export class Graph {
         if (id < 0 || id >= this.nodeCount || this.nodeTags[id] === undefined) return null;
         return {
             id: this.nodeHandle(id),
+            key: this.nodeKeys[id],
             tag: this.nodeTags[id],
             x: this.positions[id * 2],
             y: this.positions[id * 2 + 1],
@@ -470,6 +513,7 @@ export class Graph {
     addEdge(input: EdgeInput): EdgeId {
         this.checkEndpoint(input.source, 'source');
         this.checkEndpoint(input.target, 'target');
+        this.checkKey(this.edgeKeyIndex, input.key, 'edge');
 
         let id: EdgeId;
 
@@ -495,6 +539,10 @@ export class Graph {
         this.edgeTags[id] = input.tag;
         // Own copy: link() batches would otherwise share one object
         this.edgeProperties[id] = input.properties ? { ...input.properties } : {};
+        if (input.key !== undefined) {
+            this.edgeKeys[id] = input.key;
+            this.edgeKeyIndex.set(input.key, id);
+        }
 
         // Assign edge color from palette based on tag
         if (input.tag) {
@@ -557,6 +605,11 @@ export class Graph {
         this.edgeWeights[id] = 0;
         this.edgeTags[id] = undefined!;
         this.edgeProperties[id] = undefined!;
+        const key = this.edgeKeys[id];
+        if (key !== undefined) {
+            this.edgeKeyIndex.delete(key);
+            this.edgeKeys[id] = undefined;
+        }
         this.edgeGen[id] = (this.edgeGen[id] + 1) % GEN_SPAN;
 
         this.freeEdges.push(id);
@@ -623,6 +676,7 @@ export class Graph {
         if (id < 0 || id >= this.edgeCount || this.edgeTags[id] === undefined) return null;
         return {
             id: this.edgeHandle(id),
+            key: this.edgeKeys[id],
             tag: this.edgeTags[id],
             source: this.nodeHandle(this.edgeIndices[id * 2]),
             target: this.nodeHandle(this.edgeIndices[id * 2 + 1]),
@@ -738,6 +792,10 @@ export class Graph {
         this.nodeProperties.length = 0;
         this.edgeTags.length = 0;
         this.edgeProperties.length = 0;
+        this.nodeKeyIndex.clear();
+        this.nodeKeys.length = 0;
+        this.edgeKeyIndex.clear();
+        this.edgeKeys.length = 0;
         this.tagColors.clear();
         this.dirtyNodes = true;
         this.dirtyNodeAttributes = true;

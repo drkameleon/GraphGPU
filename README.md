@@ -129,17 +129,20 @@ new GraphGPU({
 
 | Method | Description |
 |--------|-------------|
-| `put(tag, properties?, opts?)` | Add a node with a tag and optional properties (`opts`: `x`, `y`, `size`, `color`) |
+| `put(tag, properties?, opts?)` | Add a node with a tag and optional properties (`opts`: `x`, `y`, `size`, `color`, `key`) |
 | `putMany(tag, items)` | Add many nodes at once |
-| `link(source, tag, target)` | Add an edge (supports arrays for batch linking); throws if an endpoint doesn't exist |
+| `link(source, tag, target, properties?, opts?)` | Add an edge (supports arrays for batch linking; `opts`: `key`, `weight`); throws if an endpoint doesn't exist |
 | `unput(nodeId)` | Remove a node and its connected edges |
 | `unlink(edgeId)` | Remove an edge |
 | `clear()` | Remove everything |
 | `fetch(tag, filter?)` | Nodes with a tag (optionally matching some properties) |
 | `what(nodeId)` | A node, with its tag and properties |
+| `edge(edgeId)` | An edge, with its tag, endpoints and properties |
 | `related(nodeId)` / `edges(nodeId)` | A node's neighbors / edges |
 | `tags()` | All node tags |
 | `nodeCount` / `edgeCount` | Number of nodes / edges |
+
+Nodes and edges can be given an external key (e.g. their database id): `put('Person', { name: 'Alice' }, { key: 'n:42' })`, `link('n:42', 'KNOWS', 'n:77', {}, { key: 'r:9' })`. Keys are unique strings, usable anywhere an id is (`what('n:42')`, `unput('n:42')`, `selectNodes(['n:42'])`...), and reported as `key` in nodes, edges and events.
 
 Node and edge ids are never reused: once a node is removed, its id stops working (calls with it are ignored, `link()` throws), even after a new node takes its place in the buffers. `getGraph()` works with buffer slots instead: convert with `graph.nodeSlot(id)` / `graph.nodeHandle(slot)`.
 

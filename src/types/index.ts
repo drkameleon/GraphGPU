@@ -15,6 +15,12 @@ export type NodeId = number;
 /** Opaque numeric edge handle (like NodeId, never reused) */
 export type EdgeId = number;
 
+/** A node by id, or by the external key it was added with */
+export type NodeRef = NodeId | string;
+
+/** An edge by id, or by the external key it was added with */
+export type EdgeRef = EdgeId | string;
+
 // -----------------------------------------------------------
 // Node
 // -----------------------------------------------------------
@@ -22,6 +28,8 @@ export type EdgeId = number;
 /** Logical view of a node (returned by accessors, never stored) */
 export interface Node {
     readonly id: NodeId;
+    /** External key it was added with (e.g. its database id), if any */
+    readonly key?: string;
     readonly tag: string;
     readonly x: number;
     readonly y: number;
@@ -36,6 +44,8 @@ export interface Node {
 /** Minimal input to create a node */
 export interface NodeInput {
     tag: string;
+    /** Unique external key (e.g. its database id) to look it up by */
+    key?: string;
     properties?: Record<string, unknown>;
     x?: number;
     y?: number;
@@ -50,6 +60,8 @@ export interface NodeInput {
 /** Logical view of an edge */
 export interface Edge {
     readonly id: EdgeId;
+    /** External key it was added with (e.g. its database id), if any */
+    readonly key?: string;
     readonly tag: string;
     readonly source: NodeId;
     readonly target: NodeId;
@@ -60,6 +72,8 @@ export interface Edge {
 /** Minimal input to create an edge */
 export interface EdgeInput {
     tag: string;
+    /** Unique external key (e.g. its database id) to look it up by */
+    key?: string;
     source: NodeId;
     target: NodeId;
     weight?: number;
