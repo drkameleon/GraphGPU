@@ -84,6 +84,24 @@ describe('Renderer: render on demand', () => {
         }
     });
 
+    it('redraws once after an update', async () => {
+        await flushFrames(1);
+        const changes: (() => void)[] = [
+            () => g.update(1, { properties: { name: 'renamed' } }),
+            () => g.update(1, { tag: 'other' }),
+            () => g.update(1, { color: '#f00' }),
+            () => g.update(1, { size: 12 }),
+            () => g.update(1, { x: 3 }),
+            () => g.updateEdge(0, { tag: 'other' }),
+            () => g.updateEdge(0, { color: '#0f0' }),
+            () => g.updateEdge(0, { properties: { w: 1 } }),
+            () => g.getGraph().setNodeProperty(2, 'name', 'raw'),
+        ];
+        for (const change of changes) {
+            expect(await framesDrawn(5, change)).toBe(1);
+        }
+    });
+
     it('redraws once after a selection change', async () => {
         await flushFrames(1);
         const renderer = (g as unknown as { renderer: { setSelection(id: number, on: boolean): void } }).renderer;

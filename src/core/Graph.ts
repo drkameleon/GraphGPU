@@ -93,6 +93,9 @@ export class Graph {
     edgeWeights: Float32Array; // [w0, w1, ...]
     edgeColors: Float32Array;  // [r0, g0, b0, r1, g1, b1, ...]  per-edge RGB
 
+    /** 1 if an edge's color was set explicitly (kept on palette/tag changes) */
+    private edgeCustomColor: Uint8Array;
+
     // --- Edge metadata ---
     private edgeTags: string[];
     private edgeProperties: Record<string, unknown>[];
@@ -142,6 +145,8 @@ export class Graph {
     nodesVersion: number = 0;
     dirtyNodeAttributes: boolean = true;  // colors / sizes (not just positions)
     dirtyEdges: boolean = true;
+    /** Labels changed (node properties / tags, edge tags): redraw */
+    dirtyLabels: boolean = false;
 
     /**
      * Bumped whenever nodes/edges are added or removed (not on
@@ -189,6 +194,7 @@ export class Graph {
         this.edgeWeights = new Float32Array(this.edgeCapacity);
         this.edgeColors = new Float32Array(this.edgeCapacity * 3);
         this.edgeGen = new Uint32Array(this.edgeCapacity);
+        this.edgeCustomColor = new Uint8Array(this.edgeCapacity);
         this.edgeTags = new Array(this.edgeCapacity);
         this.edgeProperties = new Array(this.edgeCapacity);
 
@@ -498,11 +504,39 @@ export class Graph {
         this.dirtyNodeAttributes = true;
     }
 
+    /** Back to the node's tag color (after an explicit setNodeColor) */
+    resetNodeColor(id: NodeId): void {
+        if (!this.isNodeActive(id)) return;
+        writeColorToBuffer(this.colors, id * 4, this.tagColors.getColor(this.nodeTags[id]).bg);
+        this.customColor[id] = 0;
+        this.dirtyNodeAttributes = true;
+    }
+
     /** Update node property */
     setNodeProperty(id: NodeId, key: string, value: unknown): void {
         if (this.nodeProperties[id]) {
             this.nodeProperties[id][key] = value;
+            this.dirtyLabels = true;
         }
+    }
+
+    /** Merge properties into a node's (or replace them all) */
+    setNodeProperties(id: NodeId, properties: Record<string, unknown>, replace: boolean = false): void {
+        if (!this.isNodeActive(id)) return;
+        if (replace) this.nodeProperties[id] = { ...properties };
+        else Object.assign(this.nodeProperties[id], properties);
+        this.dirtyLabels = true;
+    }
+
+    /** Change a node's tag (recolored, unless its color was set explicitly) */
+    setNodeTag(id: NodeId, tag: string): void {
+        if (!this.isNodeActive(id) || this.nodeTags[id] === tag) return;
+        this.nodeTags[id] = tag;
+        if (!this.customColor[id]) {
+            writeColorToBuffer(this.colors, id * 4, this.tagColors.getColor(tag).bg);
+            this.dirtyNodeAttributes = true;
+        }
+        this.dirtyLabels = true;
     }
 
     // =========================================================
@@ -544,18 +578,8 @@ export class Graph {
             this.edgeKeyIndex.set(input.key, id);
         }
 
-        // Assign edge color from palette based on tag
-        if (input.tag) {
-            const tagColor = this.tagColors.getColor(input.tag);
-            this.edgeColors[id * 3] = tagColor.bg[0];
-            this.edgeColors[id * 3 + 1] = tagColor.bg[1];
-            this.edgeColors[id * 3 + 2] = tagColor.bg[2];
-        } else {
-            // Default gray for untagged edges
-            this.edgeColors[id * 3] = 0.55;
-            this.edgeColors[id * 3 + 1] = 0.53;
-            this.edgeColors[id * 3 + 2] = 0.68;
-        }
+        this.edgeCustomColor[id] = 0;
+        this.writeEdgeTagColor(id);
 
         // Update adjacency index
         if (this.nodeAdj) {
@@ -565,6 +589,65 @@ export class Graph {
 
         this.dirtyEdges = true;
         return id;
+    }
+
+    /** An edge's color from its tag (gray if untagged) */
+    private writeEdgeTagColor(id: EdgeId): void {
+        const tag = this.edgeTags[id];
+        if (tag) {
+            const bg = this.tagColors.getColor(tag).bg;
+            this.edgeColors[id * 3] = bg[0];
+            this.edgeColors[id * 3 + 1] = bg[1];
+            this.edgeColors[id * 3 + 2] = bg[2];
+        } else {
+            // Default gray for untagged edges
+            this.edgeColors[id * 3] = 0.55;
+            this.edgeColors[id * 3 + 1] = 0.53;
+            this.edgeColors[id * 3 + 2] = 0.68;
+        }
+    }
+
+    /** Change an edge's tag (recolored, unless its color was set explicitly) */
+    setEdgeTag(id: EdgeId, tag: string): void {
+        if (!this.isEdgeActive(id) || this.edgeTags[id] === tag) return;
+        this.edgeTags[id] = tag;
+        if (!this.edgeCustomColor[id]) {
+            this.writeEdgeTagColor(id);
+            this.edgeColorVersion++;
+            this.dirtyEdges = true;
+        }
+        this.dirtyLabels = true;
+    }
+
+    /** Set an edge's color explicitly, or (null) back to its tag color */
+    setEdgeColor(id: EdgeId, color: RGBA | null): void {
+        if (!this.isEdgeActive(id)) return;
+        if (color) {
+            this.edgeColors[id * 3] = color[0];
+            this.edgeColors[id * 3 + 1] = color[1];
+            this.edgeColors[id * 3 + 2] = color[2];
+            this.edgeCustomColor[id] = 1;
+        } else {
+            this.writeEdgeTagColor(id);
+            this.edgeCustomColor[id] = 0;
+        }
+        this.edgeColorVersion++;
+        this.dirtyEdges = true;
+    }
+
+    /** Change an edge's weight */
+    setEdgeWeight(id: EdgeId, weight: number): void {
+        if (!this.isEdgeActive(id)) return;
+        this.edgeWeights[id] = weight;
+        this.dirtyEdges = true;
+    }
+
+    /** Merge properties into an edge's (or replace them all) */
+    setEdgeProperties(id: EdgeId, properties: Record<string, unknown>, replace: boolean = false): void {
+        if (!this.isEdgeActive(id)) return;
+        if (replace) this.edgeProperties[id] = { ...properties };
+        else Object.assign(this.edgeProperties[id], properties);
+        this.dirtyLabels = true;
     }
 
     /**
@@ -787,6 +870,7 @@ export class Graph {
         this.edgeIndices.fill(0);
         this.edgeWeights.fill(0);
         this.edgeColors.fill(0);
+        this.edgeCustomColor.fill(0);
         this.nodeAdj = null;
         this.nodeTags.length = 0;
         this.nodeProperties.length = 0;
@@ -814,7 +898,7 @@ export class Graph {
         }
         for (let id = 0; id < this.edgeCount; id++) {
             const tag = this.edgeTags[id];
-            if (!tag) continue; // removed, or untagged (stays gray)
+            if (!tag || this.edgeCustomColor[id]) continue; // removed, untagged (stays gray) or explicit
             const bg = this.tagColors.getColor(tag).bg;
             this.edgeColors[id * 3] = bg[0];
             this.edgeColors[id * 3 + 1] = bg[1];
@@ -861,6 +945,7 @@ export class Graph {
         this.edgeWeights = growBuffer(this.edgeWeights, newCapacity);
         this.edgeColors = growBuffer(this.edgeColors, newCapacity * 3);
         this.edgeGen = growBuffer(this.edgeGen, newCapacity);
+        this.edgeCustomColor = growBuffer(this.edgeCustomColor, newCapacity);
         this.edgeTags.length = newCapacity;
         this.edgeProperties.length = newCapacity;
         this.edgeCapacity = newCapacity;

@@ -628,6 +628,7 @@ export class Renderer implements PositionTarget {
             this.uploadEdgeData();
         }
         this.graph.dirtyEdges = false;
+        this.graph.dirtyLabels = false;
 
         // Write uniforms
         const uniforms = new Float32Array(16);
@@ -802,6 +803,7 @@ export class Renderer implements PositionTarget {
             this.graph.dirtyNodes ||
             this.graph.dirtyNodeAttributes ||
             this.graph.dirtyEdges ||
+            this.graph.dirtyLabels ||
             this.selectionDirty;
     }
 

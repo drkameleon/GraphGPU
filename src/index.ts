@@ -6,7 +6,7 @@ import type {
     GraphGPUOptions, NodeId, EdgeId, NodeRef, EdgeRef,
     Node, Edge,
     GraphGPUEventType, GraphGPUEventHandler,
-    CameraState, Palette, LayoutOptions,
+    CameraState, Palette, LayoutOptions, ColorInput,
 } from './types';
 import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
@@ -18,6 +18,7 @@ import { resolveLayoutOptions } from './layout/options';
 import { WorkerForceLayout } from './layout/WorkerForceLayout';
 import { circularLayout, gridLayout, type StaticLayoutOptions } from './layout/StaticLayouts';
 import { PALETTES } from './utils/palette';
+import { parseColor } from './utils/color';
 
 /** Options for put() */
 export interface PutOptions {
@@ -27,6 +28,30 @@ export interface PutOptions {
     color?: string;
     /** Unique external key (e.g. its database id): use it in place of the id */
     key?: string;
+}
+
+/** Changes for update(): only what's given changes */
+export interface NodeUpdate {
+    tag?: string;
+    /** Merged into the node's properties (or replaces them, see `replaceProperties`) */
+    properties?: Record<string, unknown>;
+    replaceProperties?: boolean;
+    /** null goes back to the tag color */
+    color?: ColorInput | null;
+    size?: number;
+    x?: number;
+    y?: number;
+}
+
+/** Changes for updateEdge(): only what's given changes */
+export interface EdgeUpdate {
+    tag?: string;
+    /** Merged into the edge's properties (or replaces them, see `replaceProperties`) */
+    properties?: Record<string, unknown>;
+    replaceProperties?: boolean;
+    /** null goes back to the tag color */
+    color?: ColorInput | null;
+    weight?: number;
 }
 
 export class GraphGPU {
@@ -325,6 +350,64 @@ export class GraphGPU {
     edges(nodeId: NodeRef): Edge[] {
         const slot = this.slotOfNode(nodeId);
         return slot >= 0 ? this.graph.getNodeEdges(slot) : [];
+    }
+
+    /**
+     * Change an existing node. Returns false if there's no such node.
+     *
+     * @example
+     *   g.update(alice, { properties: { role: 'manager' }, color: '#f80' });
+     */
+    update(id: NodeRef, changes: NodeUpdate): boolean {
+        const slot = this.slotOfNode(id);
+        if (slot < 0) return false;
+        const graph = this.graph;
+        if (changes.tag !== undefined) graph.setNodeTag(slot, changes.tag);
+        if (changes.properties !== undefined) {
+            graph.setNodeProperties(slot, changes.properties, changes.replaceProperties);
+        }
+        if (changes.color === null) graph.resetNodeColor(slot);
+        else if (changes.color !== undefined) graph.setNodeColor(slot, parseColor(changes.color));
+        if (changes.size !== undefined) graph.setNodeSize(slot, changes.size);
+        if (changes.x !== undefined || changes.y !== undefined) {
+            graph.setNodePosition(slot,
+                changes.x ?? graph.positions[slot * 2],
+                changes.y ?? graph.positions[slot * 2 + 1]);
+        }
+        return true;
+    }
+
+    /**
+     * Change an existing edge. Returns false if there's no such edge.
+     */
+    updateEdge(id: EdgeRef, changes: EdgeUpdate): boolean {
+        const slot = this.slotOfEdge(id);
+        if (slot < 0) return false;
+        const graph = this.graph;
+        if (changes.tag !== undefined) graph.setEdgeTag(slot, changes.tag);
+        if (changes.properties !== undefined) {
+            graph.setEdgeProperties(slot, changes.properties, changes.replaceProperties);
+        }
+        if (changes.color !== undefined) {
+            graph.setEdgeColor(slot, changes.color === null ? null : parseColor(changes.color));
+        }
+        if (changes.weight !== undefined) graph.setEdgeWeight(slot, changes.weight);
+        return true;
+    }
+
+    /**
+     * Add a node with this key, or update the one that has it
+     * (tag and merged properties; position, size and color only
+     * when given). For merging query results in.
+     *
+     * @example
+     *   for (const row of rows) g.upsert(`n:${row.id}`, row.label, row.props);
+     */
+    upsert(key: string, tag: string, properties?: Record<string, unknown>, opts?: Omit<PutOptions, 'key'>): NodeId {
+        const slot = this.graph.nodeSlotByKey(key);
+        if (slot < 0) return this.put(tag, properties, { ...opts, key });
+        this.update(key, { tag, properties, ...opts });
+        return this.graph.nodeHandle(slot);
     }
 
     /**
