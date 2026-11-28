@@ -533,6 +533,26 @@ describe('Graph: adjacency index', () => {
 });
 
 describe('Graph: lifecycle', () => {
+    it('notifies removal listeners before removing', () => {
+        const g = new Graph();
+        const a = g.addNode({ tag: 'n' });
+        const b = g.addNode({ tag: 'n' });
+        const e = g.addEdge({ tag: 'e', source: a, target: b });
+        const log: string[] = [];
+        const off = g.onRemove((type, id) => {
+            // Still there to look up
+            if (type === 'node') expect(g.isNodeActive(id)).toBe(true);
+            if (type === 'edge') expect(g.isEdgeActive(id)).toBe(true);
+            log.push(`${type}:${id}`);
+        });
+        g.removeNode(a);
+        g.removeNode(a);
+        g.clear();
+        off();
+        g.clear();
+        expect(log).toEqual([`node:${a}`, `edge:${e}`, 'clear:-1']);
+    });
+
     it('clears everything', () => {
         const g = new Graph();
         const a = g.addNode({ tag: 'n' });
