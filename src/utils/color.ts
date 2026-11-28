@@ -26,49 +26,111 @@ export function parseColor(input: ColorInput): RGBA {
 }
 
 /**
- * Parse hex or rgb() string into RGBA.
+ * Parse a CSS color string into RGBA: hex (#rgb, #rgba, #rrggbb,
+ * #rrggbbaa), rgb()/rgba()/hsl()/hsla() (commas or spaces, `/ alpha`,
+ * percentages), `transparent`, and, in a browser, anything else
+ * canvas understands (named colors, color(), ...). Unparseable
+ * colors become white, with a warning (once per string).
  */
 function parseColorString(str: string): RGBA {
-    const s = str.trim();
+    const s = str.trim().toLowerCase();
+    const color = parseHex(s) ?? parseColorFunction(s)
+        ?? (s === 'transparent' ? [0, 0, 0, 0] as RGBA : null)
+        ?? resolveWithCanvas(s);
+    if (color) return color;
 
-    // #RGB
-    if (s.length === 4 && s[0] === '#') {
-        const r = parseInt(s[1] + s[1], 16) / 255;
-        const g = parseInt(s[2] + s[2], 16) / 255;
-        const b = parseInt(s[3] + s[3], 16) / 255;
-        return [r, g, b, 1.0];
+    if (!warnedColors.has(str)) {
+        warnedColors.add(str);
+        console.warn(`graphGPU: can't parse color "${str}", using white`);
     }
-
-    // #RRGGBB
-    if (s.length === 7 && s[0] === '#') {
-        const r = parseInt(s.slice(1, 3), 16) / 255;
-        const g = parseInt(s.slice(3, 5), 16) / 255;
-        const b = parseInt(s.slice(5, 7), 16) / 255;
-        return [r, g, b, 1.0];
-    }
-
-    // #RRGGBBAA
-    if (s.length === 9 && s[0] === '#') {
-        const r = parseInt(s.slice(1, 3), 16) / 255;
-        const g = parseInt(s.slice(3, 5), 16) / 255;
-        const b = parseInt(s.slice(5, 7), 16) / 255;
-        const a = parseInt(s.slice(7, 9), 16) / 255;
-        return [r, g, b, a];
-    }
-
-    // rgb(r, g, b) or rgba(r, g, b, a)
-    const match = s.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+))?\s*\)/);
-    if (match) {
-        return [
-            parseInt(match[1]) / 255,
-            parseInt(match[2]) / 255,
-            parseInt(match[3]) / 255,
-            match[4] !== undefined ? parseFloat(match[4]) : 1.0,
-        ];
-    }
-
-    // Fallback: white
     return [1.0, 1.0, 1.0, 1.0];
+}
+
+const warnedColors = new Set<string>();
+
+function parseHex(s: string): RGBA | null {
+    if (!/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(s)) return null;
+    let h = s.slice(1);
+    if (h.length <= 4) h = [...h].map((c) => c + c).join('');
+    const byte = (i: number) => parseInt(h.slice(i, i + 2), 16) / 255;
+    return [byte(0), byte(2), byte(4), h.length === 8 ? byte(6) : 1.0];
+}
+
+const CSS_NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?(%|deg|grad|rad|turn)?$/;
+
+/** A CSS number (with an optional unit), or NaN */
+function cssNumber(p: string): number {
+    return CSS_NUMBER.test(p) ? parseFloat(p) : NaN;
+}
+
+/** rgb() / rgba() / hsl() / hsla(), legacy (commas) or modern (spaces, / alpha) */
+function parseColorFunction(s: string): RGBA | null {
+    const m = s.match(/^(rgba?|hsla?)\(\s*([^)]*?)\s*\)$/);
+    if (!m) return null;
+    const parts = m[2].split(/\s*[,/]\s*|\s+/).filter(Boolean);
+    if (parts.length !== 3 && parts.length !== 4) return null;
+
+    const fraction = (p: string, scale: number) =>
+        p.endsWith('%') ? cssNumber(p) / 100 : cssNumber(p) / scale;
+    const alpha = parts.length === 4 ? fraction(parts[3], 1) : 1;
+
+    let rgb: [number, number, number];
+    if (m[1].startsWith('rgb')) {
+        rgb = [fraction(parts[0], 255), fraction(parts[1], 255), fraction(parts[2], 255)];
+    } else {
+        const p = parts[0];
+        let hue = cssNumber(p);
+        if (p.endsWith('turn')) hue *= 360;
+        else if (p.endsWith('grad')) hue *= 0.9;
+        else if (p.endsWith('rad')) hue *= 180 / Math.PI;
+        rgb = hslToRgb(hue, fraction(parts[1], 100), fraction(parts[2], 100));
+    }
+
+    const color = [...rgb, alpha].map((v) => Math.max(0, Math.min(1, v)));
+    return color.some((v) => Number.isNaN(v)) ? null : color as RGBA;
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+    h = ((h % 360) + 360) % 360;
+    s = Math.max(0, Math.min(1, s));
+    l = Math.max(0, Math.min(1, l));
+    const a = s * Math.min(l, 1 - l);
+    const f = (n: number) => {
+        const k = (n + h / 30) % 12;
+        return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    };
+    return [f(0), f(8), f(4)];
+}
+
+// In a browser, let a 2D canvas normalize everything else
+let probe: CanvasRenderingContext2D | null = null;
+const resolvedColors = new Map<string, RGBA>();
+
+function resolveWithCanvas(s: string): RGBA | null {
+    const cached = resolvedColors.get(s);
+    if (cached) return [...cached] as RGBA;
+    if (!probe) {
+        try {
+            probe = typeof document !== 'undefined'
+                ? document.createElement('canvas').getContext('2d')
+                : null;
+        } catch {
+            probe = null;
+        }
+        if (!probe) return null;
+    }
+    // Invalid colors are ignored by fillStyle: they'd keep whatever
+    // was set before, so try over two different colors
+    probe.fillStyle = '#000';
+    probe.fillStyle = s;
+    const a = String(probe.fillStyle);
+    probe.fillStyle = '#fff';
+    probe.fillStyle = s;
+    if (String(probe.fillStyle) !== a) return null;
+    const color = parseHex(a) ?? parseColorFunction(a);
+    if (!color) return null;
+    resolvedColors.set(s, color);
+    return [...color] as RGBA;
 }
 
 /**
