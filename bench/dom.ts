@@ -19,7 +19,7 @@ function fake2DContext() {
     const noop = () => {};
     return {
         font: '', fillStyle: '', textAlign: 'center', textBaseline: 'middle',
-        save: noop, restore: noop, scale: noop, translate: noop, rotate: noop,
+        save: noop, restore: noop, scale: noop, translate: noop, rotate: noop, setTransform: noop, strokeText: noop,
         clearRect: noop, fillText: noop,
         measureText: (text: string) => ({ width: text.length * 7 }),
     };
