@@ -434,6 +434,18 @@ export interface LabelOptions {
      */
     position?: 'inside' | 'below';
 
+    /**
+     * Draw node labels on the GPU (WebGPU): text from a distance-field
+     * glyph atlas, placed by the GPU from the positions it draws with,
+     * so the CPU does no per-frame label work (and labels follow the
+     * GPU layout exactly). Same rules as the Canvas2D labels (sizes,
+     * thresholds, fitting, colors, halo, priority); glyphs are placed
+     * one by one (no kerning or ligatures: scripts that need shaping
+     * belong on Canvas2D). Only 'inside' labels; 'below' labels,
+     * edge labels and the WebGL2 backend stay on Canvas2D. Default: false
+     */
+    gpu?: boolean;
+
     /** Label text of a node (undefined / '': no label); wins over `property` and style captions */
     format?: (node: Node) => string | undefined;
 

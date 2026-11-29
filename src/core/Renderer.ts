@@ -9,11 +9,16 @@
 // ============================================================
 
 import type { PositionTarget } from '../layout/GPUForceLayout';
-import { NODE_SHADER, EDGE_SHADER, CULL_SHADER } from '../shaders';
+import { NODE_SHADER, EDGE_SHADER, CULL_SHADER, LABEL_SHADER } from '../shaders';
+import { GlyphAtlas } from './GlyphAtlas';
+import { parseColor } from '../utils/color';
 import { CURVE_SEGMENTS } from './EdgeCurves';
 import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits';
 import type { AtlasLevel } from './IconAtlas';
-import { BaseRenderer, NODE_UNIFORM_SIZE, EDGE_UNIFORM_SIZE, EDGE_WORDS, EDGE_BYTES } from './BaseRenderer';
+import { BaseRenderer, NODE_UNIFORM_SIZE, EDGE_UNIFORM_SIZE, EDGE_WORDS, EDGE_BYTES, DEFAULT_FONT_FAMILY } from './BaseRenderer';
+
+/** GPU labels: LabelParams (see LABEL_SHADER) */
+const LABEL_PARAMS_SIZE = 80;
 
 /** Culling ('auto'): from this many nodes + edges */
 const CULL_MIN = 20_000;
@@ -167,6 +172,11 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.cullMarks = [null, null, null];
         this.cullGroups = [null, null, null];
         this.timing = null;
+        // GPU labels: re-uploaded from scratch (the atlas's pixels are kept)
+        this.glyphTexture = null;
+        this.glyphMetrics = null;
+        this.glyphInstances = null;
+        this.glyphKey = '';
 
         // A few tries, further and further apart (the GPU process may
         // be restarting), then give up loudly
@@ -444,6 +454,29 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         });
         this.atlasVersion = -1; // (re)upload it, if there are icons
 
+        // --- Labels (GPU) ---
+        const labelModule = this.device.createShaderModule({ code: LABEL_SHADER });
+        const V = GPUShaderStage.VERTEX, F = GPUShaderStage.FRAGMENT;
+        this.labelBindGroupLayout = this.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: V, buffer: { type: 'uniform' } },
+                { binding: 1, visibility: V, buffer: { type: 'uniform' } },
+                { binding: 2, visibility: F, texture: { sampleType: 'float' } },
+                { binding: 3, visibility: F, sampler: { type: 'filtering' } },
+                ...[4, 5, 6, 7, 8, 9].map((binding) => ({ binding, visibility: V, buffer: { type: 'read-only-storage' as const } })),
+            ],
+        });
+        this.labelPipeline = this.device.createRenderPipeline({
+            layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.labelBindGroupLayout] }),
+            vertex: { module: labelModule, entryPoint: 'vs_label', buffers: [] },
+            fragment: { module: labelModule, entryPoint: 'fs_label', targets: [{ format: this.format, blend: blendState }] },
+            primitive: { topology: 'triangle-list' },
+            multisample: { count: sampleCount },
+        });
+        this.labelParams = this.device.createBuffer({ size: LABEL_PARAMS_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        this.glyphSampler = this.device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+        this.labelBindDirty = true;
+
         // --- Culling (compute) ---
         const cullModule = this.device.createShaderModule({ code: CULL_SHADER });
         this.cullBindGroupLayout = this.device.createBindGroupLayout({
@@ -500,6 +533,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     /** (Re)create the bind groups: after any buffer they reference was replaced */
     private createBindGroups(): void {
         this.bindGroupsDirty = false;
+        this.labelBindDirty = true;
         const buffer = (b: GPUBuffer) => ({ buffer: b });
         this.nodeBindGroup = this.device.createBindGroup({
             layout: this.nodeBindGroupLayout,
@@ -686,6 +720,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
 
     protected draw(nodeCount: number): void {
         if (this.bindGroupsDirty) this.createBindGroups();
+        const glyphs = this.prepareLabels();
         const arrow = this.arrows ? 3 : 0;
         const culled = this.culling === true ||
             (this.culling === 'auto' && nodeCount + this.drawnEdges + this.curveCount >= CULL_MIN);
@@ -741,10 +776,197 @@ export class Renderer extends BaseRenderer implements PositionTarget {
             else pass.draw(6, nodeCount); // 6 vertices per quad, instanced
         }
 
+        // Node labels (GPU labels): a quad per glyph, over the nodes
+        if (glyphs > 0) {
+            pass.setPipeline(this.labelPipeline);
+            pass.setBindGroup(0, this.labelBindGroup!);
+            pass.draw(6, glyphs);
+        }
+
         pass.end();
         const timed = this.resolveTiming(encoder);
         this.device.queue.submit([encoder.finish()]);
         if (timed) this.readTiming();
+    }
+
+    // =========================================================
+    // Labels on the GPU (labels.gpu)
+    // =========================================================
+    // Glyph instances are rebuilt when label text may have changed
+    // (nodes added / removed, properties, tags, styles, label options);
+    // everything per frame (which labels show, where, how big, cut or
+    // not) happens in the vertex shader.
+
+    private labelPipeline!: GPURenderPipeline;
+    private labelBindGroupLayout!: GPUBindGroupLayout;
+    private labelBindGroup: GPUBindGroup | null = null;
+    private labelBindDirty = true;
+    private labelParams: GPUBuffer | null = null;
+    private labelParamData = new ArrayBuffer(LABEL_PARAMS_SIZE);
+    private glyphSampler: GPUSampler | null = null;
+    private glyphAtlas: GlyphAtlas | null = null;
+    private glyphFamily = '';
+    private glyphTexture: GPUTexture | null = null;
+    private glyphMetrics: GPUBuffer | null = null;
+    private glyphInstances: GPUBuffer | null = null;
+    private glyphWords = new Uint32Array(0);
+    private glyphCount = 0;
+    private glyphKey = '';
+
+    protected get gpuNodeLabels(): boolean {
+        const opts = this.options.labels;
+        return this.initialized && this.labelsVisible && opts?.gpu === true && opts.position !== 'below';
+    }
+
+    /** Glyph instances to draw this frame (0: none), with everything uploaded */
+    private prepareLabels(): number {
+        if (!this.gpuNodeLabels) return 0;
+        const opts = this.options.labels!;
+        const family = opts.font ?? DEFAULT_FONT_FAMILY;
+        if (!this.glyphAtlas || this.glyphFamily !== family) {
+            this.glyphAtlas = new GlyphAtlas(family);
+            this.glyphFamily = family;
+            this.glyphKey = '';
+        }
+        const atlas = this.glyphAtlas;
+        const graph = this.graph;
+        const key = `${graph.structureVersion}:${graph.labelsVersion}:${graph.nodeStyleVersion}:${this.labelOptionsVersion}`;
+        if (key !== this.glyphKey) {
+            this.glyphKey = key;
+            this.buildGlyphs(atlas);
+        }
+        if (this.glyphCount === 0) return 0;
+        const ellipsis = atlas.glyph('…');
+
+        // Atlas pixels and glyph metrics
+        if (!this.glyphTexture || atlas.grown || this.glyphTexture.height !== atlas.height) {
+            this.glyphTexture?.destroy();
+            this.glyphTexture = this.device.createTexture({
+                size: [atlas.width, atlas.height], format: 'r8unorm',
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            atlas.dirtyFrom = 0;
+            atlas.dirtyTo = atlas.height;
+            this.labelBindDirty = true;
+        }
+        if (atlas.dirtyTo > atlas.dirtyFrom) {
+            const y0 = atlas.dirtyFrom, y1 = Math.min(atlas.dirtyTo, atlas.height);
+            this.device.queue.writeTexture(
+                { texture: this.glyphTexture, origin: [0, y0] },
+                atlas.data, { offset: y0 * atlas.width, bytesPerRow: atlas.width },
+                [atlas.width, y1 - y0],
+            );
+            const metricBytes = atlas.glyphCount * 16;
+            if (!this.glyphMetrics || this.glyphMetrics.size < metricBytes) {
+                this.glyphMetrics?.destroy();
+                this.glyphMetrics = this.createBuffer({
+                    size: Math.max(256, 2 ** Math.ceil(Math.log2(metricBytes))),
+                    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+                }, 'the label glyph metrics');
+                this.labelBindDirty = true;
+            }
+            this.device.queue.writeBuffer(this.glyphMetrics, 0, atlas.metrics.buffer, 0, metricBytes);
+            atlas.clean();
+        }
+
+        // Per frame: thresholds, colors
+        const f = new Float32Array(this.labelParamData), u = new Uint32Array(this.labelParamData);
+        f[0] = opts.minNodeRadius ?? 16;
+        f[1] = opts.visibleAtZoom === undefined || this.camera.getZoom() >= opts.visibleAtZoom ? 1 : 0;
+        f[2] = this.labelColor ? 1 : 0;
+        const halo = opts.halo ?? false;
+        f[3] = halo === false ? 0 : 1;
+        u[4] = ellipsis?.index ?? 0;
+        f[5] = atlas.width;
+        f[6] = atlas.height;
+        if (this.labelColor) f.set(parseColor(this.labelColor), 8);
+        const [br, bg, bb, ba] = this.backgroundColor;
+        f.set(halo === true || halo === false ? [br, bg, bb, Math.min(ba, 0.85)] : parseColor(halo), 12);
+        const dark = br * 0.2126 + bg * 0.7152 + bb * 0.0722 < 0.5 || ba < 0.5;
+        f.set(this.labelColor ? parseColor(this.labelColor) : dark ? [235 / 255, 235 / 255, 245 / 255, 0.95] : [20 / 255, 20 / 255, 30 / 255, 0.9], 16);
+        this.device.queue.writeBuffer(this.labelParams!, 0, this.labelParamData);
+
+        if (this.labelBindDirty) {
+            this.labelBindDirty = false;
+            const buffer = (b: GPUBuffer) => ({ buffer: b });
+            this.labelBindGroup = this.device.createBindGroup({
+                layout: this.labelBindGroupLayout,
+                entries: [
+                    { binding: 0, resource: buffer(this.nodeUniformBuffer) },
+                    { binding: 1, resource: buffer(this.labelParams!) },
+                    { binding: 2, resource: this.glyphTexture.createView() },
+                    { binding: 3, resource: this.glyphSampler! },
+                    { binding: 4, resource: buffer(this.gpuPositions) },
+                    { binding: 5, resource: buffer(this.gpuColors) },
+                    { binding: 6, resource: buffer(this.gpuSizes) },
+                    { binding: 7, resource: buffer(this.gpuSelection) },
+                    { binding: 8, resource: buffer(this.glyphInstances!) },
+                    { binding: 9, resource: buffer(this.glyphMetrics!) },
+                ],
+            });
+        }
+        return this.glyphCount;
+    }
+
+    /** Lay every node's label out as glyph instances (see LABEL_SHADER), and upload them */
+    private buildGlyphs(atlas: GlyphAtlas): void {
+        const graph = this.graph;
+        const format = this.options.labels?.format;
+        const slots = Math.min(graph.nodeSlots, this.gpuNodeCapacity);
+        const ellipsis = atlas.glyph('…');
+        let words = this.glyphWords;
+        let floats = new Float32Array(words.buffer);
+        let n = 0;
+        const push = (node: number, glyph: number, start: number, pen: number, kind: number, k: number) => {
+            if ((n + 1) * 8 > words.length) {
+                const grown = new Uint32Array(Math.max(1024, words.length * 2));
+                grown.set(words);
+                words = grown;
+                floats = new Float32Array(words.buffer);
+            }
+            const o = n * 8;
+            words[o] = node;
+            words[o + 1] = glyph;
+            words[o + 2] = start;
+            floats[o + 4] = pen;
+            words[o + 6] = kind;
+            words[o + 7] = k;
+            n++;
+        };
+        for (let id = 0; id < slots; id++) {
+            if (!graph.isNodeActive(id)) continue;
+            const text = this.labelText(id, format);
+            if (text === null) continue;
+            const start = n;
+            let pen = 0, k = 0;
+            for (const char of text) {
+                const glyph = atlas.glyph(char);
+                if (!glyph) continue; // atlas full, or no 2D canvas
+                push(id, glyph.index, start, pen, glyph.empty ? 2 : 0, k);
+                pen += glyph.advance;
+                k++;
+            }
+            if (k === 0) continue;
+            if (ellipsis) push(id, ellipsis.index, start, 0, 1, k);
+            // The label's glyph count and width, on each of its instances
+            for (let i = start; i < n; i++) {
+                words[i * 8 + 3] = k;
+                floats[i * 8 + 5] = pen;
+            }
+        }
+        this.glyphWords = words;
+        this.glyphCount = n;
+        if (n === 0) return;
+        const bytes = n * 32;
+        if (!this.glyphInstances || this.glyphInstances.size < bytes) {
+            this.glyphInstances?.destroy();
+            this.glyphInstances = this.createBuffer({
+                size: 2 ** Math.ceil(Math.log2(Math.max(bytes, 1024))),
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+            }, `the labels' ${n} glyphs`);
+            this.labelBindDirty = true;
+        }
+        this.device.queue.writeBuffer(this.glyphInstances, 0, words.buffer, 0, bytes);
     }
 
     // =========================================================
@@ -842,6 +1064,10 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.visibleEdgeList?.destroy();
         this.visibleCurveList?.destroy();
         this.indirect?.destroy();
+        this.glyphTexture?.destroy();
+        this.glyphMetrics?.destroy();
+        this.glyphInstances?.destroy();
+        this.labelParams?.destroy();
         for (const b of this.cullParams) b.destroy();
         for (const b of [...this.cullMarks, ...this.cullGroups]) b?.destroy();
         this.nodeUniformBuffer?.destroy();

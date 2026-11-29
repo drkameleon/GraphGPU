@@ -1121,6 +1121,56 @@ describe('Renderer: culling', () => {
     });
 });
 
+describe('Renderer: GPU labels', () => {
+    /** A 2D context for the glyph atlas: every glyph a 10 px wide block */
+    function stubGlyphCanvas() {
+        vi.stubGlobal('OffscreenCanvas', class {
+            getContext() {
+                return {
+                    font: '', fillStyle: '', textAlign: '', textBaseline: '',
+                    measureText: () => ({ width: 10 }),
+                    clearRect() {}, fillText() {},
+                    getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+                };
+            }
+        });
+    }
+
+    it('draws a quad per glyph (+ an ellipsis per label), over the nodes', async () => {
+        stubGlyphCanvas();
+        g.setLabelOptions({ gpu: true });
+        await flushFrames(1);
+        gpu.draws = [];
+        g.requestRender();
+        await flushFrames(1);
+        // 10 labels "n0".."n9": 2 glyphs + an ellipsis each
+        expect(gpu.draws.at(-1)).toEqual([6, 30]);
+        expect(gpu.errors).toEqual([]);
+    });
+
+    it('rebuilds when label text changes, not every frame', async () => {
+        stubGlyphCanvas();
+        g.setLabelOptions({ gpu: true });
+        await flushFrames(1);
+        const build = vi.spyOn((g as unknown as { renderer: { buildGlyphs: () => void } }).renderer, 'buildGlyphs');
+        g.setView(0.1, 0, 1.2);
+        await flushFrames(2);
+        expect(build).not.toHaveBeenCalled(); // camera moves: nothing rebuilt
+        g.update(0, { properties: { name: 'n10' } });
+        await flushFrames(1);
+        expect(build).toHaveBeenCalledOnce();
+        expect(gpu.draws.at(-1)).toEqual([6, 31]);
+    });
+
+    it('off (default): no label draws', async () => {
+        stubGlyphCanvas();
+        gpu.draws = [];
+        g.requestRender();
+        await flushFrames(1);
+        expect(gpu.draws).toEqual([[6, 9], [6, 10]]); // edges, nodes
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');

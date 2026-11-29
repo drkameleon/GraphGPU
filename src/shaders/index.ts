@@ -5,6 +5,7 @@
 import { MIN_MASS, OVERLAP_STIFFNESS } from '../layout/options';
 import { CURVES_WGSL } from '../core/EdgeCurves';
 import { ATLAS_COLUMNS } from '../core/IconAtlas';
+import { GLYPH_SIZE, GLYPH_PAD, GLYPH_CELL, GLYPH_RADIUS } from '../core/GlyphAtlas';
 
 /** How much of a node a glyph icon fills (its radius, as a fraction of the node's) */
 export const ICON_SCALE = 0.62;
@@ -1248,5 +1249,206 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
   if (id < params.count) { k = marks[id]; }
   let inclusive = workgroupScan(lid, k, GROUP);
   if (k == 1u) { visible[groups[wid.x] + inclusive - 1u] = id; }
+}
+`;
+
+/**
+ * Node labels on the GPU: one quad per glyph, placed from the node's
+ * position and on-screen radius, with the Canvas2D labels' rules:
+ * - shown on nodes at least `threshold` px in radius (inside, font
+ *   0.28 r within 7-22 px, fitted to 1.6 r), and on hovered, selected
+ *   or focused smaller ones (below, font 0.35 r within 10-15 px,
+ *   fitted to 220 px)
+ * - too long: cut and ellipsized where it fits, or not shown at all
+ * - dark or light text by the node's color (inside), or `color`
+ * - faded with its node while something else is highlighted
+ *
+ * Glyph instances (2 × vec4u): node, glyph, label's first instance,
+ * label's glyph count | pen (px at GLYPH_SIZE), label width, kind
+ * (0 glyph, 1 the label's ellipsis, 2 whitespace), index in the label
+ */
+export const LABEL_SHADER = /* wgsl */ `
+struct Camera {
+  col0: vec4f,
+  col1: vec4f,
+  col2: vec4f,
+};
+
+// The node pass's uniforms (only some fields used here)
+struct FrameUniforms {
+  camera: Camera,
+  viewport: vec2f,
+  time: f32,
+  nodeScale: f32,
+  dim: f32,
+  minNodePx: f32,
+  maxNodePx: f32,
+  atlasRows: f32,
+  pixelRatio: f32,
+  culled: f32,
+  _pad1: f32,
+  _pad2: f32,
+};
+
+struct LabelParams {
+  threshold: f32,     // CSS px: inside labels from this node radius
+  visible: f32,       // 0: none (visibleAtZoom)
+  fixedColor: f32,    // 1: color for inside labels too
+  halo: f32,          // 1: outlined
+  ellipsis: u32,      // the ellipsis glyph
+  atlasWidth: f32,
+  atlasHeight: f32,
+  _pad: f32,
+  color: vec4f,       // text color (fixed), premultiplied no
+  haloColor: vec4f,
+  belowColor: vec4f,  // text color below nodes
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> params: LabelParams;
+@group(0) @binding(2) var atlas: texture_2d<f32>;
+@group(0) @binding(3) var atlasSampler: sampler;
+@group(0) @binding(4) var<storage, read> nodePositions: array<vec2f>;
+@group(0) @binding(5) var<storage, read> nodeColors: array<vec4f>;
+@group(0) @binding(6) var<storage, read> nodeSizes: array<f32>;
+@group(0) @binding(7) var<storage, read> nodeFlags: array<u32>;
+@group(0) @binding(8) var<storage, read> glyphs: array<vec4u>;
+@group(0) @binding(9) var<storage, read> metrics: array<vec4f>;   // x, y, width (atlas px), advance
+
+const GLYPH_SIZE: f32 = ${GLYPH_SIZE}.0;
+const GLYPH_PAD: f32 = ${GLYPH_PAD}.0;
+const GLYPH_CELL: f32 = ${GLYPH_CELL}.0;
+const GLYPH_RADIUS: f32 = ${GLYPH_RADIUS}.0;
+const DIM_OPACITY: f32 = ${DIM_OPACITY};
+const NODE_HIDDEN: u32 = 2u;
+const NODE_HIGHLIGHTED: u32 = 8u;
+const NODE_PRIORITY: u32 = 21u;   // selected | hovered | focused
+
+struct LOut {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) color: vec4f,
+  @location(2) @interpolate(flat) haloColor: vec4f,
+  @location(3) @interpolate(flat) haloEdge: f32,   // distance-field value where the halo ends
+};
+
+fn none() -> LOut {
+  var out: LOut;
+  out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+  out.uv = vec2f(0.0);
+  out.color = vec4f(0.0);
+  out.haloColor = vec4f(0.0);
+  out.haloEdge = 0.5;
+  return out;
+}
+
+/** Where glyph k of a label starts (px at GLYPH_SIZE) */
+fn penOf(start: u32, k: u32) -> f32 {
+  return bitcast<f32>(glyphs[(start + k) * 2u + 1u].x);
+}
+
+var<private> QUAD: array<vec2f, 6> = array<vec2f, 6>(
+  vec2f(0, 0), vec2f(1, 0), vec2f(0, 1),
+  vec2f(0, 1), vec2f(1, 0), vec2f(1, 1),
+);
+
+@vertex
+fn vs_label(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LOut {
+  let a = glyphs[ii * 2u];
+  let b = glyphs[ii * 2u + 1u];
+  let node = a.x;
+  let flags = nodeFlags[node];
+  let size = nodeSizes[node];
+  if (params.visible < 0.5 || size <= 0.0 || (flags & NODE_HIDDEN) != 0u || b.z == 2u) { return none(); }
+
+  // On-screen radius, CSS px (as the node pass, within the limits)
+  let pr = frame.pixelRatio;
+  let pxPerWorld = frame.camera.col1.y * frame.viewport.y * 0.5;
+  var radiusPx = max(size * frame.nodeScale * 0.01 * pxPerWorld, frame.minNodePx);
+  if (frame.maxNodePx > 0.0) { radiusPx = min(radiusPx, frame.maxNodePx); }
+  let r = radiusPx / pr;
+  let inside = r >= params.threshold;
+  if (!inside && (flags & NODE_PRIORITY) == 0u) { return none(); }
+
+  let font = select(clamp(r * 0.35, 10.0, 15.0), clamp(r * 0.28, 7.0, 22.0), inside);
+  let maxWidth = select(220.0, r * 1.6, inside);
+  let scale = font / GLYPH_SIZE;   // CSS px per atlas px
+
+  // Fit: whole, or cut where the rest + an ellipsis fits
+  let start = a.z;
+  let count = a.w;
+  let width = bitcast<f32>(b.y);
+  var cut = count;
+  var shown = width;
+  let truncated = width * scale > maxWidth;
+  if (truncated) {
+    let ellipsis = metrics[params.ellipsis].w;
+    let limit = maxWidth / scale;
+    cut = 0u;
+    for (var j = i32(count) - 1; j >= 1; j--) {
+      if (penOf(start, u32(j)) + ellipsis <= limit) { cut = u32(j); break; }
+    }
+    if (cut == 0u) { return none(); }
+    shown = penOf(start, cut) + ellipsis;
+  }
+  var pen: f32;
+  if (b.z == 1u) {
+    if (!truncated) { return none(); }
+    pen = penOf(start, cut);
+  } else {
+    if (b.w >= cut) { return none(); }
+    pen = bitcast<f32>(b.x);
+  }
+
+  // The node's center, CSS px from the top-left
+  let p = nodePositions[node];
+  let cam = frame.camera;
+  let clip = vec2f(
+    p.x * cam.col0.x + p.y * cam.col1.x + cam.col2.x,
+    p.x * cam.col0.y + p.y * cam.col1.y + cam.col2.y,
+  );
+  let view = frame.viewport / pr;
+  let sx = (clip.x + 1.0) * 0.5 * view.x;
+  let sy = (1.0 - clip.y) * 0.5 * view.y;
+  // Off screen (± 60 px, as on Canvas2D)
+  if (sx < -60.0 || sx > view.x + 60.0 || sy < -60.0 || sy > view.y + 60.0) { return none(); }
+  let middle = select(sy + r + 3.0 + font * 0.6, sy, inside);
+
+  let m = metrics[a.y];
+  let q = QUAD[vi];
+  let x = sx - shown * scale * 0.5 + (pen - GLYPH_PAD + q.x * m.z) * scale;
+  let y = middle + (q.y - 0.5) * GLYPH_CELL * scale;
+
+  var out: LOut;
+  out.position = vec4f(x / view.x * 2.0 - 1.0, 1.0 - y / view.y * 2.0, 0.0, 1.0);
+  out.uv = (m.xy + q * vec2f(m.z, GLYPH_CELL)) / vec2f(params.atlasWidth, params.atlasHeight);
+
+  var color = params.belowColor;
+  if (inside) {
+    if (params.fixedColor > 0.5) {
+      color = params.color;
+    } else {
+      let c = nodeColors[node];
+      let lum = c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722;
+      color = select(vec4f(1.0, 1.0, 1.0, 0.93), vec4f(0.0, 0.0, 0.0, 0.88), lum > 0.189);
+    }
+  }
+  var fade = 1.0;
+  if (frame.dim > 0.5 && (flags & NODE_HIGHLIGHTED) == 0u) { fade = DIM_OPACITY; }
+  out.color = vec4f(color.rgb, color.a * fade);
+  out.haloColor = vec4f(params.haloColor.rgb, params.haloColor.a * fade * params.halo);
+  // A 3 px stroke: 1.5 px beyond the edge
+  out.haloEdge = 0.5 - (1.5 / scale) / (2.0 * GLYPH_RADIUS);
+  return out;
+}
+
+@fragment
+fn fs_label(in: LOut) -> @location(0) vec4f {
+  let d = textureSample(atlas, atlasSampler, in.uv).r;
+  let aa = max(fwidth(d) * 0.7, 1e-4);
+  let fill = smoothstep(0.5 - aa, 0.5 + aa, d) * in.color.a;
+  let halo = smoothstep(in.haloEdge - aa, in.haloEdge + aa, d) * in.haloColor.a;
+  // Premultiplied: the fill over its halo
+  return vec4f(in.color.rgb * fill, fill) + vec4f(in.haloColor.rgb * halo, halo) * (1.0 - fill);
 }
 `;
