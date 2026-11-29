@@ -5,7 +5,7 @@
 // and the render loop. Uploads only dirty buffers.
 // ============================================================
 
-import type { GraphGPUOptions, GraphGPUError, RenderStats } from '../types';
+import type { GraphGPUOptions, GraphGPUError, RenderStats, ColorInput } from '../types';
 import type { Graph } from './Graph';
 import { Camera } from './Camera';
 import type { PositionTarget } from '../layout/GPUForceLayout';
@@ -212,11 +212,7 @@ export class Renderer implements PositionTarget {
             if (!context) throw new Error('no webgpu context');
             this.context = context;
             this.format = navigator.gpu.getPreferredCanvasFormat();
-            this.context.configure({
-                device,
-                format: this.format,
-                alphaMode: 'opaque',
-            });
+            this.configureContext(device);
         } catch {
             device.destroy();
             unavailable();
@@ -351,6 +347,27 @@ export class Renderer implements PositionTarget {
             }, () => {});
         }
         return buffer;
+    }
+
+    /** Canvas alpha mode the context is configured with */
+    private alphaMode: GPUCanvasAlphaMode = 'opaque';
+
+    /**
+     * Opaque unless the background is see-through: then premultiplied,
+     * so the page shows through (the blend already writes
+     * premultiplied colors, the clear color is premultiplied too)
+     */
+    private configureContext(device: GPUDevice): void {
+        this.alphaMode = this.backgroundColor[3] < 1 ? 'premultiplied' : 'opaque';
+        this.context.configure({ device, format: this.format, alphaMode: this.alphaMode });
+    }
+
+    /** The clear color, premultiplied when the canvas is */
+    private clearColor(): GPUColorDict {
+        const [r, g, b, a] = this.backgroundColor;
+        return this.alphaMode === 'premultiplied'
+            ? { r: r * a, g: g * a, b: b * a, a }
+            : { r, g, b, a: 1 };
     }
 
     /** Get the camera for external manipulation */
@@ -802,23 +819,13 @@ export class Renderer implements PositionTarget {
             ? {
                     view: this.msaaTexture!.createView(),
                     resolveTarget: this.context.getCurrentTexture().createView(),
-                    clearValue: {
-                        r: this.backgroundColor[0],
-                        g: this.backgroundColor[1],
-                        b: this.backgroundColor[2],
-                        a: this.backgroundColor[3],
-                    },
+                    clearValue: this.clearColor(),
                     loadOp: 'clear' as const,
                     storeOp: 'discard' as const,
                 }
             : {
                     view: this.context.getCurrentTexture().createView(),
-                    clearValue: {
-                        r: this.backgroundColor[0],
-                        g: this.backgroundColor[1],
-                        b: this.backgroundColor[2],
-                        a: this.backgroundColor[3],
-                    },
+                    clearValue: this.clearColor(),
                     loadOp: 'clear' as const,
                     storeOp: 'store' as const,
                 };
@@ -966,10 +973,13 @@ export class Renderer implements PositionTarget {
         return this.device ?? null;
     }
 
-    /** Change background color at runtime */
-    setBackground(color: [number, number, number, number]): void {
+    /** Change background color at runtime (alpha < 1: the page shows through) */
+    setBackground(color: ColorInput): void {
         this.invalidate();
-        this.backgroundColor = color;
+        this.backgroundColor = parseColor(color);
+        // Switching between opaque and see-through needs a reconfigure
+        const alphaMode = this.backgroundColor[3] < 1 ? 'premultiplied' : 'opaque';
+        if (this.initialized && alphaMode !== this.alphaMode) this.configureContext(this.device);
     }
 
     /** Current node scale (world size = size × scale × 0.01) */

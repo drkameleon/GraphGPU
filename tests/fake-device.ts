@@ -37,6 +37,10 @@ export const gpu = {
     requestedLimits: undefined as Record<string, number> | undefined,
     /** Limits forced onto new devices (e.g. smaller than the defaults, to hit them) */
     deviceLimits: {} as Record<string, number>,
+    /** Canvas context configurations */
+    configs: [] as GPUCanvasConfiguration[],
+    /** Clear color of the last render pass */
+    clearValue: null as GPUColorDict | null,
 };
 
 /** Fire an uncaptured GPU error on the most recent device */
@@ -154,8 +158,9 @@ export function fakeDevice(limits?: Record<string, number>): GPUDevice {
                     },
                     end() {},
                 }),
-                beginRenderPass: () => {
+                beginRenderPass: (desc: GPURenderPassDescriptor) => {
                     cmd.rendered = true;
+                    gpu.clearValue = ([...desc.colorAttachments][0]?.clearValue ?? null) as GPUColorDict | null;
                     return {
                         setPipeline() {},
                         setBindGroup() {},
@@ -239,7 +244,7 @@ export function fakeNavigatorGPU() {
 /** A 'webgpu' canvas context */
 export function fakeWebGPUContext() {
     return {
-        configure() {},
+        configure(config: GPUCanvasConfiguration) { gpu.configs.push(config); },
         getCurrentTexture: () => ({ createView: () => ({}) }),
     };
 }
@@ -260,4 +265,6 @@ export function resetGPU(): void {
     gpu.adapterLimits = {};
     gpu.requestedLimits = undefined;
     gpu.deviceLimits = {};
+    gpu.configs = [];
+    gpu.clearValue = null;
 }
