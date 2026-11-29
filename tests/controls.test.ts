@@ -844,3 +844,66 @@ describe('InteractionController: double clicks', () => {
         expect(log).toEqual([['node:dblclick', a], ['edge:dblclick', edge], ['canvas:dblclick', undefined]]);
     });
 });
+
+// -----------------------------------------------------------
+// Dragging the selection
+// -----------------------------------------------------------
+
+describe('InteractionController: dragging the selection', () => {
+    let c: number;
+    beforeEach(() => {
+        c = graph.addNode({ tag: 'n', x: 0, y: 1 }); // (400, 0) on screen
+    });
+
+    const at = (id: number) => [graph.positions[id * 2], graph.positions[id * 2 + 1]];
+
+    it('moves every selected node along, keeping their arrangement', () => {
+        controls.selectNodes([a, b]);
+        fire('pointerdown', 400, 300);
+        fire('pointermove', 460, 300);
+        fire('pointermove', 460, 330);
+        fire('pointerup', 460, 330);
+        // 60px right, 30px down = (0.2, -0.1)
+        expect(at(a)[0]).toBeCloseTo(0.2);
+        expect(at(a)[1]).toBeCloseTo(-0.1);
+        expect(at(b)[0]).toBeCloseTo(1.2);
+        expect(at(b)[1]).toBeCloseTo(-0.1);
+        expect(at(c)).toEqual([0, 1]); // not selected: stays
+        // Still both selected (a drag isn't a click)
+        expect([...controls.getSelectedNodes()].sort()).toEqual([a, b].sort());
+    });
+
+    it('drags just the node when it is not part of the selection', () => {
+        controls.selectNodes([b, c]);
+        fire('pointerdown', 400, 300);
+        fire('pointermove', 460, 300);
+        fire('pointerup', 460, 300);
+        expect(at(a)[0]).toBeCloseTo(0.2);
+        expect(at(b)).toEqual([1, 0]);
+    });
+
+    it('pins the whole group while dragging, and unpins it after', () => {
+        const pins: string[] = [];
+        controls.setDragPins({ pin: (id) => pins.push(`+${id}`), unpin: (id) => pins.push(`-${id}`) });
+        controls.selectNodes([a, b, c]);
+        fire('pointerdown', 400, 300);
+        fire('pointermove', 460, 300);
+        expect(pins.sort()).toEqual([`+${a}`, `+${b}`, `+${c}`].sort());
+        pins.length = 0;
+        fire('pointerup', 460, 300);
+        expect(pins.sort()).toEqual([`-${a}`, `-${b}`, `-${c}`].sort());
+    });
+
+    it('drops nodes removed mid-drag from the group', () => {
+        controls.selectNodes([a, b]);
+        fire('pointerdown', 400, 300);
+        fire('pointermove', 430, 300);
+        controls.forget([b], []);
+        graph.removeNode(b);
+        const reused = graph.addNode({ tag: 'n', x: 5, y: 5 });
+        expect(reused).toBe(b); // same slot
+        fire('pointermove', 460, 300);
+        fire('pointerup', 460, 300);
+        expect(at(reused)).toEqual([5, 5]);
+    });
+});
