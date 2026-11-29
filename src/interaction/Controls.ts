@@ -20,7 +20,7 @@ export interface PinnableLayout {
     pin(nodeId: number): void;
     unpin(nodeId: number): void;
 }
-import { NodeGrid } from './SpatialIndex';
+import { NodeGrid, EdgeGrid } from './SpatialIndex';
 import { offsetWithin } from '../utils/dom';
 import { CURVE_SEGMENTS, curveControl, curvePoint, loopGeometry, loopPoint } from '../core/EdgeCurves';
 
@@ -437,11 +437,11 @@ export class InteractionController {
         let best: EdgeId | null = null;
         let bestDist = tolerance;
 
-        for (let e = 0; e < graph.edgeSlots; e++) {
-            if (graph.getEdgeTag(e) === undefined) continue;
+        // Only the edges near the point (an index, rebuilt when edges or nodes changed)
+        const candidates = this.edgeCandidates(wx, wy, tolerance, baseWidth);
+        for (let k = 0; k < candidates.count; k++) {
+            const e = candidates.ids[k];
             const a = idx[e * 2], b = idx[e * 2 + 1];
-            if (!graph.isNodeActive(a) || !graph.isNodeActive(b)) continue;
-            if (graph.hasHidden && !graph.isEdgeVisible(e)) continue;
 
             const ax = pos[a * 2], ay = pos[a * 2 + 1];
             const bx = pos[b * 2], by = pos[b * 2 + 1];
@@ -467,12 +467,31 @@ export class InteractionController {
             // Within its own width (if it has one), or the common one
             const own = graph.hasEdgeWidths ? ownHalf(e) : 0;
             if (dist > (own > 0 ? own : halfWidth) + slack) continue;
-            if (dist < bestDist) {
+            // (ties: the lowest id, whatever order the candidates come in)
+            if (dist < bestDist || (dist === bestDist && best !== null && e < best)) {
                 bestDist = dist;
                 best = e;
             }
         }
         return best;
+    }
+
+    private edgeGrid = new EdgeGrid();
+    /** What the edge index was built from: nodes, edges, visibility, node scale */
+    private edgeGridKey: [number, number, number, number] = [-1, -1, -1, -1];
+    private edgeCandidateIds: Int32Array = new Int32Array(0);
+
+    /** Edges whose boxes come within `tolerance` of a world point */
+    private edgeCandidates(x: number, y: number, tolerance: number, baseWidth: number): { ids: Int32Array; count: number } {
+        const g = this.graph;
+        const key = this.edgeGridKey;
+        if (key[0] !== g.nodesVersion || key[1] !== g.structureVersion || key[2] !== g.visibilityVersion || key[3] !== baseWidth) {
+            this.edgeGrid.build(g, baseWidth);
+            key[0] = g.nodesVersion; key[1] = g.structureVersion; key[2] = g.visibilityVersion; key[3] = baseWidth;
+        }
+        if (this.edgeCandidateIds.length < g.edgeSlots) this.edgeCandidateIds = new Int32Array(g.edgeSlots * 2);
+        const count = this.edgeGrid.near(x, y, tolerance, this.edgeCandidateIds);
+        return { ids: this.edgeCandidateIds, count };
     }
 
     private curvePt: [number, number] = [0, 0];
