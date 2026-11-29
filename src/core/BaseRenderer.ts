@@ -1345,19 +1345,25 @@ export abstract class BaseRenderer {
             R[id] = r;
             stamp[id] = frame;
         };
-        const lazy = settled && slots >= LABEL_GRID_MIN;
+        let lazy = settled && slots >= LABEL_GRID_MIN;
         let inView: Int32Array | null = null;
         let inViewCount = 0;
         if (lazy) {
-            // The nodes whose centers are on screen (± 60 px), from a world-space grid
+            // The nodes whose centers are on screen (± 60 px), from a world-space
+            // grid; unless the view covers much of the graph (then it's no saving)
             const grid = this.labelGridFor(version, visibility);
-            if (this.labelInView.length < slots) this.labelInView = new Int32Array(slots);
-            inView = this.labelInView;
             const [x0, y1] = this.camera.screenToWorld(-60 * pr, -60 * pr);
             const [x1, y0] = this.camera.screenToWorld((cw + 60) * pr, (ch + 60) * pr);
-            inViewCount = grid.inRect(x0, y0, x1, y1, inView);
-            for (let k = 0; k < inViewCount; k++) project(inView[k]);
-        } else {
+            if (grid.coverage(x0, y0, x1, y1) > 0.25) {
+                lazy = false;
+            } else {
+                if (this.labelInView.length < slots) this.labelInView = new Int32Array(slots);
+                inView = this.labelInView;
+                inViewCount = grid.inRect(x0, y0, x1, y1, inView);
+                for (let k = 0; k < inViewCount; k++) project(inView[k]);
+            }
+        }
+        if (!lazy) {
             for (let id = 0; id < slots; id++) project(id);
         }
 
