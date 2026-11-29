@@ -11,6 +11,7 @@ import { Camera } from './Camera';
 import type { PositionTarget } from '../layout/GPUForceLayout';
 import { NODE_SHADER, EDGE_SHADER } from '../shaders';
 import { parseColor } from '../utils/color';
+import { offsetWithin } from '../utils/dom';
 import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits';
 
 // -----------------------------------------------------------
@@ -93,6 +94,10 @@ export class Renderer implements PositionTarget {
     // Label overlay (Canvas2D on top of WebGPU)
     private labelCanvas: HTMLCanvasElement | null = null;
     private labelCtx: CanvasRenderingContext2D | null = null;
+    /** Where the overlay was put: left, top, width, height (CSS px) */
+    private labelBox: [number, number, number, number] = [NaN, NaN, NaN, NaN];
+    /** The parent's inline position before we made it a positioning context */
+    private parentPosition: string | null = null;
 
     // State
     private initialized: boolean = false;
@@ -1111,9 +1116,11 @@ export class Renderer implements PositionTarget {
         // Labels drawn before a web font loads must be redrawn after
         document.fonts?.addEventListener?.('loadingdone', this.onFontsLoaded);
         // Label canvas: sits IN FRONT of the WebGPU canvas
+        // Placed over the canvas itself (not the whole parent: it may
+        // have padding, or other things next to the canvas), see placeOverlay()
         this.labelCanvas = document.createElement('canvas');
         this.labelCanvas.style.cssText =
-            'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2;';
+            'position:absolute;left:0;top:0;pointer-events:none;z-index:2;';
 
         // Append to canvas parent so the overlay is scoped to the graph container,
         // not the whole page. Ensure the parent is a positioning context.
@@ -1121,11 +1128,29 @@ export class Renderer implements PositionTarget {
         if (parent !== document.body) {
             const pos = getComputedStyle(parent).position;
             if (pos === 'static' || pos === '') {
+                this.parentPosition = parent.style.position;
                 parent.style.position = 'relative';
             }
         }
         parent.appendChild(this.labelCanvas);
         this.labelCtx = this.labelCanvas.getContext('2d');
+    }
+
+    /** Put the label overlay exactly over the canvas (it may have moved or resized) */
+    private placeOverlay(): void {
+        const overlay = this.labelCanvas!;
+        const parent = overlay.parentElement;
+        if (!parent) return;
+        const [left, top] = offsetWithin(this.canvas, parent);
+        const width = this.canvas.clientWidth, height = this.canvas.clientHeight;
+        const box = this.labelBox;
+        if (box[0] === left && box[1] === top && box[2] === width && box[3] === height) return;
+        box[0] = left; box[1] = top; box[2] = width; box[3] = height;
+        const style = overlay.style;
+        style.left = `${left}px`;
+        style.top = `${top}px`;
+        style.width = `${width}px`;
+        style.height = `${height}px`;
     }
 
     // =========================================================
@@ -1205,6 +1230,7 @@ export class Renderer implements PositionTarget {
         const labelCanvas = this.labelCanvas;
         if (!lctx || !labelCanvas) return;
 
+        this.placeOverlay();
         const pr = this.pixelRatio;
         const cw = this.canvas.clientWidth;
         const ch = this.canvas.clientHeight;
@@ -1511,7 +1537,11 @@ export class Renderer implements PositionTarget {
         this.nodeUniformBuffer?.destroy();
         this.edgeUniformBuffer?.destroy();
         this.msaaTexture?.destroy();
+        const parent = this.labelCanvas?.parentElement;
         this.labelCanvas?.remove();
+        // Leave the parent as we found it
+        if (parent && this.parentPosition !== null) parent.style.position = this.parentPosition;
+        this.parentPosition = null;
         this.device?.destroy();
     }
 

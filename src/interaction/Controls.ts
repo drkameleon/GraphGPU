@@ -21,6 +21,7 @@ export interface PinnableLayout {
     unpin(nodeId: number): void;
 }
 import { NodeGrid } from './SpatialIndex';
+import { offsetWithin } from '../utils/dom';
 
 interface DragState {
     active: boolean;
@@ -730,8 +731,11 @@ export class InteractionController {
         }
         const k = this.pixelScale();
         const box = this.boxElement.style;
-        box.left = `${this.canvas.offsetLeft + Math.min(this.drag.startX, sx) / k}px`;
-        box.top = `${this.canvas.offsetTop + Math.min(this.drag.startY, sy) / k}px`;
+        // Relative to where the canvas is in the box's container (not
+        // offsetLeft/Top: those are from the offsetParent, maybe another element)
+        const [left, top] = offsetWithin(this.canvas, this.boxElement.parentElement!);
+        box.left = `${left + Math.min(this.drag.startX, sx) / k}px`;
+        box.top = `${top + Math.min(this.drag.startY, sy) / k}px`;
         box.width = `${Math.abs(sx - this.drag.startX) / k}px`;
         box.height = `${Math.abs(sy - this.drag.startY) / k}px`;
     }
