@@ -116,6 +116,13 @@ export interface GraphGPUOptions {
     /** Default node radius in pixels */
     nodeSize?: number;
 
+    /**
+     * Seed for the initial positions of nodes added without x/y, so
+     * the same graph always gives the same picture. Keyed nodes get a
+     * spot from their key (the same in any insertion order). Default: 1
+     */
+    seed?: number;
+
     /** Edge base opacity 0-1 */
     edgeOpacity?: number;
 

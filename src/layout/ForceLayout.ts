@@ -16,7 +16,7 @@
 
 import type { LayoutOptions } from '../types';
 import type { Graph } from '../core/Graph';
-import { QuadTree } from './QuadTree';
+import { QuadTree, coincidentDirection } from './QuadTree';
 import { resolveLayoutOptions } from './options';
 
 export interface ForceLayoutConfig {
@@ -424,9 +424,11 @@ export class ForceLayout {
                 let dist = Math.sqrt(dx * dx + dy * dy);
 
                 if (dist === 0) {
-                    dx = 0.1 * Math.random();
-                    dy = 0.1 * Math.random();
-                    dist = Math.sqrt(dx * dx + dy * dy);
+                    // Coincident: push apart in a fixed (per pair) direction
+                    const [ux, uy] = coincidentDirection(i, j);
+                    dx = 0.1 * ux;
+                    dy = 0.1 * uy;
+                    dist = 0.1;
                 }
 
                 // G is negative → force pushes nodes apart

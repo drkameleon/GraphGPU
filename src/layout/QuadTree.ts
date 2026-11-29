@@ -421,7 +421,7 @@ export class QuadTree {
  * Antisymmetric: (a, b) and (b, a) get opposite directions,
  * so the pair is pushed apart with equal and opposite forces.
  */
-function coincidentDirection(a: number, b: number): [number, number] {
+export function coincidentDirection(a: number, b: number): [number, number] {
     const lo = Math.min(a, b);
     const hi = Math.max(a, b);
     let h = Math.imul(lo, 0x9E3779B1) ^ Math.imul(hi + 1, 0x85EBCA77);
