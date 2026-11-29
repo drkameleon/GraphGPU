@@ -25,7 +25,7 @@ function fire(
     type: string,
     x: number,
     y: number,
-    opts: { pointerId?: number; pointerType?: string; button?: number; shiftKey?: boolean } = {},
+    opts: { pointerId?: number; pointerType?: string; button?: number; shiftKey?: boolean; metaKey?: boolean } = {},
 ): void {
     canvas.dispatchEvent(new PointerEvent(type, {
         clientX: x,
@@ -34,12 +34,13 @@ function fire(
         pointerType: opts.pointerType ?? 'mouse',
         button: opts.button ?? 0,
         shiftKey: opts.shiftKey ?? false,
+        metaKey: opts.metaKey ?? false,
         bubbles: true,
         cancelable: true,
     }));
 }
 
-function click(x: number, y: number, opts: { shiftKey?: boolean } = {}): void {
+function click(x: number, y: number, opts: { shiftKey?: boolean; metaKey?: boolean } = {}): void {
     fire('pointerdown', x, y, opts);
     fire('pointerup', x, y, opts);
 }
@@ -589,13 +590,13 @@ describe('InteractionController: box selection', () => {
         // Box around node a (400,300), not b (700,300); starts off any node
         fire('pointerdown', 240, 140, { shiftKey: true });
         fire('pointermove', 280, 180, { shiftKey: true });
-        expect(document.querySelectorAll('div').length).toBe(1); // the box overlay
+        expect(document.querySelectorAll('div:not([aria-live])').length).toBe(1); // the box overlay
         fire('pointermove', 460, 360, { shiftKey: true });
         fire('pointerup', 460, 360, { shiftKey: true });
 
         expect(log).toEqual(['node:select']);
         expect([...controls.getSelectedNodes()]).toEqual([a]);
-        expect(document.querySelectorAll('div').length).toBe(0);
+        expect(document.querySelectorAll('div:not([aria-live])').length).toBe(0);
         // The camera didn't pan
         const [sx] = camera.worldToScreen(0, 0);
         expect(sx).toBeCloseTo(400);
@@ -615,7 +616,7 @@ describe('InteractionController: box selection', () => {
         fire('pointerdown', 240, 140, { shiftKey: true });
         fire('pointermove', 460, 360, { shiftKey: true });
         fire('pointercancel', 460, 360);
-        expect(document.querySelectorAll('div').length).toBe(0);
+        expect(document.querySelectorAll('div:not([aria-live])').length).toBe(0);
         expect(controls.getSelectedNodes().size).toBe(0);
     });
 
@@ -633,7 +634,7 @@ describe('InteractionController: box selection', () => {
         withLasso();
         fire('pointerdown', 130 + 240, 25 + 140, { shiftKey: true });
         fire('pointermove', 130 + 280, 25 + 200, { shiftKey: true });
-        const box = container.querySelector('div')!;
+        const box = container.querySelector<HTMLDivElement>('div:not([aria-live])')!;
         expect([box.style.left, box.style.top]).toEqual([`${120 + 240}px`, `${20 + 140}px`]);
         expect([box.style.width, box.style.height]).toEqual(['40px', '60px']);
         fire('pointerup', 130 + 280, 25 + 200, { shiftKey: true });
@@ -932,5 +933,100 @@ describe('InteractionController: edge widths', () => {
         graph.setEdgeStyle(e, { width: 60 }); // 30 px each side
         expect(controls.hitTestEdge(550, 300 + 30)).toBe(e);
         expect(controls.hitTestEdge(550, 300 + 40)).toBeNull();
+    });
+});
+
+// -----------------------------------------------------------
+// Keyboard & accessibility
+// -----------------------------------------------------------
+
+describe('InteractionController: keyboard', () => {
+    const key = (k: string, opts: KeyboardEventInit = {}) => {
+        const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...opts });
+        canvas.dispatchEvent(e);
+        return e;
+    };
+    const live = () => document.querySelector('[aria-live]')!.textContent;
+
+    it('makes the canvas focusable and labeled', () => {
+        expect(canvas.tabIndex).toBe(0);
+        expect(canvas.getAttribute('role')).toBe('application');
+        expect(canvas.getAttribute('aria-label')).toBe('Graph');
+        expect(document.querySelector('[aria-live="polite"]')).not.toBeNull();
+    });
+
+    it('pans with the arrows and zooms with +/-', () => {
+        const pans = record('canvas:pan', 'canvas:zoom');
+        const before = camera.getState();
+        expect(key('ArrowRight').defaultPrevented).toBe(true);
+        expect(camera.getState().x).toBeGreaterThan(before.x);
+        key('+');
+        expect(camera.getState().zoom).toBeCloseTo(before.zoom * 1.25);
+        key('-');
+        expect(camera.getState().zoom).toBeCloseTo(before.zoom);
+        expect(pans).toEqual(['canvas:pan', 'canvas:zoom', 'canvas:zoom']);
+    });
+
+    it('tabs through the nodes, then out of the canvas', () => {
+        const c = graph.addNode({ tag: 'n', x: 0, y: 1, properties: { name: 'Cee' } });
+        const focus: (number | null)[] = [];
+        controls.on('node:focus', (e) => focus.push((e.target as { id: number } | null)?.id ?? null));
+        expect(key('Tab').defaultPrevented).toBe(true);   // nearest the middle: a
+        expect(key('Tab').defaultPrevented).toBe(true);   // b
+        key('Tab');                                       // c
+        expect(live()).toBe('Cee (n)');
+        expect(key('Tab').defaultPrevented).toBe(false);  // past the last: leaves
+        expect(focus).toEqual([a, b, c, null]);
+        expect(key('Tab', { shiftKey: true }).defaultPrevented).toBe(false); // nothing focused: leaves backwards
+    });
+
+    it('moves focus to the nearest node in an arrow direction, and selects with Enter', () => {
+        const up = graph.addNode({ tag: 'n', x: 0.1, y: 1 });
+        controls.setFocus(a);
+        key('ArrowRight');
+        expect(controls.getFocusedNode()).toBe(b);
+        key('ArrowLeft');
+        key('ArrowUp');
+        expect(controls.getFocusedNode()).toBe(up);
+        const log = record('node:select', 'node:click');
+        key('Enter');
+        expect([...controls.getSelectedNodes()]).toEqual([up]);
+        expect(log).toEqual(['node:select', 'node:click']);
+        expect(live()).toMatch(/selected$/);
+    });
+
+    it('selects all with Ctrl/Cmd+A and clears with Escape', () => {
+        key('a', { metaKey: true });
+        expect(controls.getSelectedNodes().size).toBe(2);
+        controls.setFocus(a);
+        key('Escape'); // first: drops the focus
+        expect(controls.getFocusedNode()).toBeNull();
+        expect(controls.getSelectedNodes().size).toBe(2);
+        key('Escape'); // then: the selection
+        expect(controls.getSelectedNodes().size).toBe(0);
+    });
+
+    it('fits the view with 0 (via the owner)', () => {
+        const fit = vi.fn();
+        controls.onFit = fit;
+        key('0');
+        expect(fit).toHaveBeenCalledOnce();
+    });
+
+    it('adds to the selection with Cmd / Ctrl+click too', () => {
+        click(400, 300);
+        click(700, 300, { metaKey: true });
+        expect(controls.getSelectedNodes().size).toBe(2);
+    });
+
+    it('can be turned off', () => {
+        controls.destroy();
+        canvas.remove();
+        canvas = document.createElement('canvas');
+        canvas.width = W; canvas.height = H;
+        document.body.appendChild(canvas);
+        controls = new InteractionController(canvas, graph, camera, { keyboard: false });
+        expect(canvas.hasAttribute('tabindex')).toBe(false);
+        expect(key('ArrowRight').defaultPrevented).toBe(false);
     });
 });

@@ -114,6 +114,7 @@ export class InteractionController {
     private boundWheel: (e: WheelEvent) => void;
     private boundDblClick: (e: MouseEvent) => void;
     private boundContextMenu: (e: MouseEvent) => void;
+    private boundKeyDown: (e: KeyboardEvent) => void;
 
     /** A touch being held, to become a long press */
     private longPress: { timer: ReturnType<typeof setTimeout>; pointerId: number; x: number; y: number; event: PointerEvent } | null = null;
@@ -143,6 +144,8 @@ export class InteractionController {
             lasso: opts?.lasso ?? false,
             hoverRing: opts?.hoverRing ?? true,
             highlightNeighbors: opts?.highlightNeighbors ?? false,
+            keyboard: opts?.keyboard ?? true,
+            ariaLabel: opts?.ariaLabel ?? 'Graph',
         };
 
         // Bind handlers
@@ -154,6 +157,7 @@ export class InteractionController {
         this.boundWheel = this.handle(this.onWheel);
         this.boundDblClick = this.handle(this.onDblClick);
         this.boundContextMenu = this.handle(this.onContextMenu);
+        this.boundKeyDown = this.onKeyDown.bind(this);
 
         this.attach();
     }
@@ -172,6 +176,8 @@ export class InteractionController {
         this.canvas.style.cursor = 'grab';
         // Prevent browser's default touch behaviors (scroll, zoom)
         this.canvas.style.touchAction = 'none';
+
+        if (this.opts.keyboard) this.attachKeyboard();
     }
 
     /** Detach event listeners */
@@ -185,6 +191,9 @@ export class InteractionController {
         this.canvas.removeEventListener('dblclick', this.boundDblClick);
         this.canvas.removeEventListener('contextmenu', this.boundContextMenu);
         this.cancelLongPress();
+        this.canvas.removeEventListener('keydown', this.boundKeyDown);
+        this.liveRegion?.remove();
+        this.liveRegion = null;
     }
 
     /** Register an event handler */
@@ -279,6 +288,7 @@ export class InteractionController {
     forget(nodes: Iterable<NodeId>, edges: Iterable<EdgeId>): void {
         for (const id of nodes) {
             if (this.drag.active && this.drag.nodeId === id) this.cancelDrag();
+            if (this.focusedNode === id) this.setFocus(null, false);
             // Dragged along with the selection: not anymore (its slot may get reused)
             const k = this.drag.group.indexOf(id);
             if (k >= 0) {
@@ -644,7 +654,7 @@ export class InteractionController {
 
             // Selection happens on release (click without drag)
             if (isClick && this.opts.selection) {
-                const isMulti = this.alwaysMultiSelect || e.shiftKey;
+                const isMulti = this.alwaysMultiSelect || e.shiftKey || e.metaKey || e.ctrlKey;
 
                 if (isMulti) {
                     if (this.selectedNodes.has(id)) {
@@ -676,7 +686,7 @@ export class InteractionController {
                 this.selectedNodes.clear();
             }
             const edge = this.wantsEdgeClicks() ? this.hitTestEdge(this.drag.startX, this.drag.startY) : null;
-            if (edge !== null && this.opts.selection) this.selectEdge(edge, this.alwaysMultiSelect || e.shiftKey, e);
+            if (edge !== null && this.opts.selection) this.selectEdge(edge, this.alwaysMultiSelect || e.shiftKey || e.metaKey || e.ctrlKey, e);
             else if (this.opts.selection) this.deselectEdges(e);
             if (edge !== null) this.emit('edge:click', this.graph.getEdge(edge), e);
             else this.emit('canvas:click', null, e);
@@ -1015,6 +1025,188 @@ export class InteractionController {
         if (!this.longPress) return;
         clearTimeout(this.longPress.timer);
         this.longPress = null;
+    }
+
+    // =========================================================
+    // Keyboard & accessibility
+    // =========================================================
+
+    /** The node with keyboard focus (a ring; arrows move it) */
+    private focusedNode: NodeId | null = null;
+    /** Polite announcements for screen readers (focus, selection) */
+    private liveRegion: HTMLDivElement | null = null;
+
+    /** Fit the view (the 0 key): set by the owner */
+    onFit?: () => void;
+    /** How a node is announced: set by the owner (default: its name and tag) */
+    describeNode?: (id: NodeId) => string;
+
+    private attachKeyboard(): void {
+        const c = this.canvas;
+        if (!c.hasAttribute('tabindex')) c.tabIndex = 0;
+        if (!c.hasAttribute('role')) c.setAttribute('role', 'application');
+        if (!c.hasAttribute('aria-label')) c.setAttribute('aria-label', this.opts.ariaLabel);
+        if (!c.hasAttribute('aria-roledescription')) c.setAttribute('aria-roledescription', 'graph');
+        c.addEventListener('keydown', this.boundKeyDown);
+        // Visually hidden, read out when it changes
+        const live = document.createElement('div');
+        live.setAttribute('aria-live', 'polite');
+        live.setAttribute('role', 'status');
+        live.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;';
+        (c.parentElement ?? document.body).appendChild(live);
+        this.liveRegion = live;
+    }
+
+    /** Read something out (screen readers) */
+    announce(text: string): void {
+        if (this.liveRegion) this.liveRegion.textContent = text;
+    }
+
+    getFocusedNode(): NodeId | null {
+        return this.focusedNode;
+    }
+
+    /** Give a node keyboard focus (null: none); brings it into view */
+    setFocus(id: NodeId | null, announce: boolean = true): void {
+        if (id !== null && !this.graph.isNodeVisible(id)) return;
+        if (id === this.focusedNode) return;
+        this.focusedNode = id;
+        this.emit('node:focus', id === null ? null : this.graph.getNode(id));
+        if (id === null) return;
+        // Off screen: center on it
+        const [sx, sy] = this.camera.worldToScreen(this.graph.positions[id * 2], this.graph.positions[id * 2 + 1]);
+        if (sx < 0 || sy < 0 || sx > this.canvas.width || sy > this.canvas.height) {
+            this.camera.setPosition(this.graph.positions[id * 2], this.graph.positions[id * 2 + 1]);
+            this.emit('canvas:pan', this.camera.getState());
+        }
+        if (announce) this.announce(this.describe(id));
+    }
+
+    private describe(id: NodeId): string {
+        const text = this.describeNode?.(id) ?? this.defaultDescription(id);
+        return this.selectedNodes.has(id) ? `${text}, selected` : text;
+    }
+
+    private defaultDescription(id: NodeId): string {
+        const props = this.graph.getNodeProperties(id) ?? {};
+        const tag = this.graph.getNodeTag(id) ?? '';
+        const name = props.name ?? props.title;
+        return name !== undefined ? `${String(name)} (${tag})` : tag;
+    }
+
+    private onKeyDown(e: KeyboardEvent): void {
+        if (e.defaultPrevented || e.altKey) return;
+        const focused = this.focusedNode;
+        const step = 50 * this.pixelScale();
+        const center = (): [number, number] => [this.canvas.width / 2, this.canvas.height / 2];
+        switch (e.key) {
+            case 'ArrowLeft': case 'ArrowRight': case 'ArrowUp': case 'ArrowDown': {
+                const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+                const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+                if (focused !== null && !e.shiftKey) {
+                    const next = this.nearestInDirection(focused, dx, -dy);
+                    if (next !== null) this.setFocus(next);
+                } else if (this.opts.pan) {
+                    // The view moves the way the arrow points
+                    this.camera.pan(-dx * step, -dy * step);
+                    this.emit('canvas:pan', this.camera.getState());
+                }
+                break;
+            }
+            case '+': case '=':
+                if (!this.opts.zoom) return;
+                this.camera.zoomBy(1.25, ...center());
+                this.emit('canvas:zoom', this.camera.getState());
+                break;
+            case '-': case '_':
+                if (!this.opts.zoom) return;
+                this.camera.zoomBy(1 / 1.25, ...center());
+                this.emit('canvas:zoom', this.camera.getState());
+                break;
+            case '0':
+                this.onFit?.();
+                break;
+            case 'Tab': {
+                const next = this.nextInTabOrder(focused, e.shiftKey ? -1 : 1);
+                // Past the last (or before the first) node: leave the canvas
+                if (next === null) {
+                    if (focused !== null) this.setFocus(null, false);
+                    return;
+                }
+                this.setFocus(next);
+                break;
+            }
+            case 'Enter': case ' ': {
+                if (focused === null || !this.opts.selection) return;
+                const multi = this.alwaysMultiSelect || e.shiftKey || e.metaKey || e.ctrlKey;
+                if (this.selectedNodes.has(focused) && multi) this.deselectNodes([focused]);
+                else this.selectNodes([focused], multi);
+                this.emit('node:click', this.graph.getNode(focused), e);
+                this.announce(this.describe(focused));
+                break;
+            }
+            case 'Escape':
+                if (focused !== null) this.setFocus(null, false);
+                else if (this.selectedNodes.size > 0 || this.selectedEdges.size > 0) {
+                    this.clearSelection();
+                    this.announce('Selection cleared');
+                } else return;
+                break;
+            case 'a': case 'A': {
+                if (!(e.metaKey || e.ctrlKey) || !this.opts.selection) return;
+                const all: NodeId[] = [];
+                for (let id = 0; id < this.graph.nodeSlots; id++) if (this.graph.isNodeVisible(id)) all.push(id);
+                this.selectNodes(all, true);
+                this.announce(`${all.length} nodes selected`);
+                break;
+            }
+            default:
+                return;
+        }
+        e.preventDefault();
+    }
+
+    /**
+     * The next visible node in tab order (by id), from `from` (null:
+     * the one nearest the middle of the view, going forward), or null
+     * past the ends
+     */
+    private nextInTabOrder(from: NodeId | null, direction: 1 | -1): NodeId | null {
+        const g = this.graph;
+        if (from === null) {
+            if (direction < 0) return null;
+            const [cx, cy] = this.camera.screenToWorld(this.canvas.width / 2, this.canvas.height / 2);
+            let best: NodeId | null = null, bestDist = Infinity;
+            for (let id = 0; id < g.nodeSlots; id++) {
+                if (!g.isNodeVisible(id)) continue;
+                const d = Math.hypot(g.positions[id * 2] - cx, g.positions[id * 2 + 1] - cy);
+                if (d < bestDist) { bestDist = d; best = id; }
+            }
+            return best;
+        }
+        for (let id = from + direction; id >= 0 && id < g.nodeSlots; id += direction) {
+            if (g.isNodeVisible(id)) return id;
+        }
+        return null;
+    }
+
+    /** The visible node nearest to `from` in a direction (world: y up), favoring straight ahead */
+    private nearestInDirection(from: NodeId, dx: number, dy: number): NodeId | null {
+        const g = this.graph, pos = g.positions;
+        const x0 = pos[from * 2], y0 = pos[from * 2 + 1];
+        let best: NodeId | null = null, bestScore = Infinity;
+        for (let id = 0; id < g.nodeSlots; id++) {
+            if (id === from || !g.isNodeVisible(id)) continue;
+            const vx = pos[id * 2] - x0, vy = pos[id * 2 + 1] - y0;
+            const ahead = vx * dx + vy * dy;
+            if (ahead <= 0) continue;
+            const aside = Math.abs(vx * dy - vy * dx);
+            // Within 45° either side; then the closest, sideways counting double
+            if (aside > ahead) continue;
+            const score = ahead + 2 * aside;
+            if (score < bestScore) { bestScore = score; best = id; }
+        }
+        return best;
     }
 
     // =========================================================

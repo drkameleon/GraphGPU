@@ -385,6 +385,17 @@ export interface InteractionOptions {
      * neighborhood is (if anything is selected). Default: false
      */
     highlightNeighbors?: boolean;
+
+    /**
+     * Keyboard: the canvas is focusable; arrows pan (or, once a node
+     * has focus, move it to the nearest node that way), +/- zoom, 0
+     * fits, Tab / Shift+Tab go through the nodes, Enter / Space select,
+     * Esc clears, Ctrl/Cmd+A selects all. Default: true
+     */
+    keyboard?: boolean;
+
+    /** The canvas's accessible name (aria-label). Default: 'Graph' */
+    ariaLabel?: string;
 }
 
 // -----------------------------------------------------------
@@ -443,6 +454,7 @@ export type GraphGPUEventType =
     | 'node:click'
     | 'node:dblclick'
     | 'node:contextmenu'
+    | 'node:focus'
     | 'node:hover'
     | 'node:hoverout'
     | 'node:dragstart'
