@@ -800,3 +800,43 @@ describe('GraphGPU: placing new nodes', () => {
         expect(at(b)).toEqual(pb);
     });
 });
+
+describe('GraphGPU: structured layouts', () => {
+    it('applies tree, radial, hierarchical and concentric layouts, roots by key too', () => {
+        const c = document.createElement('canvas');
+        const h = new GraphGPU({ canvas: c });
+        const root = h.put('n', {}, { key: 'root' });
+        const kids = [h.put('n', {}), h.put('n', {}), h.put('n', {})];
+        h.link(root, 'e', kids);
+        const y = (id: number) => h.what(id)!.y;
+        const x = (id: number) => h.what(id)!.x;
+
+        h.applyLayout('tree', { roots: ['root'] });
+        expect(kids.every((k) => y(k) < y(root))).toBe(true);
+        h.applyLayout('tree', { roots: [kids[0]], direction: 'LR' });
+        expect(x(kids[0])).toBeLessThan(x(root));
+
+        h.applyLayout('radial', { roots: [root] });
+        expect([x(root), y(root)]).toEqual([0, 0]);
+
+        h.applyLayout('hierarchical', { direction: 'BT' });
+        expect(kids.every((k) => y(k) > y(root))).toBe(true);
+
+        h.applyLayout('concentric', { value: (n) => (n.key === 'root' ? 0 : 1) });
+        expect(Math.hypot(x(root), y(root))).toBeGreaterThan(0);
+        h.destroy();
+    });
+
+    it('runs one as the configured layout type', () => {
+        const c = document.createElement('canvas');
+        const h = new GraphGPU({ canvas: c, layout: { type: 'hierarchical' } });
+        const a = h.put('n', {});
+        const b = h.put('n', {});
+        h.link(a, 'e', b);
+        (h as unknown as { runAutoLayout(): void; autoLayoutPending: boolean }).autoLayoutPending = true;
+        (h as unknown as { runAutoLayout(): void }).runAutoLayout();
+        expect(h.what(a)!.y).toBeGreaterThan(h.what(b)!.y);
+        expect(h.what(a)!.x).toBeCloseTo(h.what(b)!.x);
+        h.destroy();
+    });
+});

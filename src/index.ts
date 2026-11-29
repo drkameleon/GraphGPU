@@ -16,7 +16,11 @@ import { ForceLayout, type StabilizeOptions } from './layout/ForceLayout';
 import { GPUForceLayout, type GPUForceConfig } from './layout/GPUForceLayout';
 import { resolveLayoutOptions } from './layout/options';
 import { WorkerForceLayout, AUTO_WORKER_NODES } from './layout/WorkerForceLayout';
-import { circularLayout, gridLayout, type StaticLayoutOptions } from './layout/StaticLayouts';
+import { circularLayout, gridLayout } from './layout/StaticLayouts';
+import {
+    hierarchicalLayout, treeLayout, radialLayout, concentricLayout,
+    type StructuredLayoutOptions,
+} from './layout/StructuredLayouts';
 import { PALETTES } from './utils/palette';
 import { parseColor } from './utils/color';
 import { hashPoint } from './utils/random';
@@ -208,8 +212,14 @@ export class GraphGPU {
         switch (this.options.layout?.type) {
             case 'force': this.startLayout(); break;
             case 'force-gpu': void this.startGPULayout(); break;
-            case 'circular': this.applyLayout('circular'); break;
-            case 'grid': this.applyLayout('grid'); break;
+            case 'circular':
+            case 'grid':
+            case 'hierarchical':
+            case 'tree':
+            case 'radial':
+            case 'concentric':
+                this.applyLayout(this.options.layout.type);
+                break;
         }
     }
 
@@ -799,24 +809,48 @@ export class GraphGPU {
     }
 
     /**
-     * Arrange the nodes instantly: `'circular'` or `'grid'` (grouped by
-     * tag). Stops any running layout.
+     * Arrange the nodes instantly. Stops any running layout.
+     *
+     * - `'circular'`, `'grid'`: grouped by tag
+     * - `'hierarchical'`: layers along edge direction (DAGs: dependencies,
+     *   lineage, org charts), `direction` 'TB' | 'BT' | 'LR' | 'RL'
+     * - `'tree'`: a tree from `roots` (default: one per component), parents
+     *   centered over their children; `'radial'`: the same, on rings
+     * - `'concentric'`: rings by `value` (default: degree), highest in the middle
      *
      * @example
-     *   g.applyLayout('circular');
+     *   g.applyLayout('tree', { roots: [expanded], direction: 'LR' });
      *   g.fitView();
      */
-    applyLayout(type: 'circular' | 'grid', opts?: StaticLayoutOptions): void {
+    applyLayout(
+        type: 'circular' | 'grid' | 'hierarchical' | 'tree' | 'radial' | 'concentric',
+        opts?: Omit<StructuredLayoutOptions, 'roots' | 'value'> & {
+            roots?: NodeRef[];
+            value?: (node: Node) => number;
+        },
+    ): void {
         this.autoLayoutPending = false;
         this.stopLayout();
         // Default spacing: 1.5× the biggest node's diameter, so nodes never overlap
         let maxSize = 0;
         for (const id of this.graph.activeNodeIds()) maxSize = Math.max(maxSize, this.graph.sizes[id]);
         const spacing = opts?.spacing ?? Math.max(0.02, maxSize * this.renderer.getNodeScale() * 0.01 * 2 * 1.5);
-        const options = { ...opts, spacing };
+        const { roots, value, ...rest } = opts ?? {};
+        const options: StructuredLayoutOptions = {
+            ...rest,
+            spacing,
+            roots: roots?.map((r) => this.slotOfNode(r)).filter((s) => s >= 0),
+            value: value && ((slot) => value(this.graph.getNode(slot)!)),
+        };
         this.layoutStarted();
-        if (type === 'circular') circularLayout(this.graph, options);
-        else gridLayout(this.graph, options);
+        switch (type) {
+            case 'circular': circularLayout(this.graph, options); break;
+            case 'grid': gridLayout(this.graph, options); break;
+            case 'hierarchical': hierarchicalLayout(this.graph, options); break;
+            case 'tree': treeLayout(this.graph, options); break;
+            case 'radial': radialLayout(this.graph, options); break;
+            case 'concentric': concentricLayout(this.graph, options); break;
+        }
     }
 
     /**
@@ -1193,6 +1227,8 @@ export { GPUForceLayout } from './layout/GPUForceLayout';
 export { WorkerForceLayout } from './layout/WorkerForceLayout';
 export { circularLayout, gridLayout } from './layout/StaticLayouts';
 export type { StaticLayoutOptions } from './layout/StaticLayouts';
+export { hierarchicalLayout, treeLayout, radialLayout, concentricLayout } from './layout/StructuredLayouts';
+export type { StructuredLayoutOptions, LayoutDirection } from './layout/StructuredLayouts';
 export { InteractionController } from './interaction/Controls';
 export { TagColorMap, PALETTES } from './utils/palette';
 export { parseColor, idealForeground, darken, lighten } from './utils/color';
