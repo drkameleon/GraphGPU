@@ -5,7 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GraphGPU } from '../src/index';
-import { gpu, installFakeWebGPU, installFakeFrames, flushFrames, pendingFrames, FakeBuffer, loseDevice } from './fake-gpu';
+import { gpu, installFakeWebGPU, installFakeFrames, flushFrames, pendingFrames, FakeBuffer, loseDevice, raiseGPUError } from './fake-gpu';
 
 let canvas: HTMLCanvasElement;
 let g: GraphGPU;
@@ -566,6 +566,87 @@ describe('Renderer: init', () => {
         expect(onWebGPUUnavailable).toHaveBeenCalledOnce();
         other.destroy();
         c.remove();
+    });
+});
+
+describe('Renderer: errors', () => {
+    it('reports uncaptured GPU errors as the error event, once per message', async () => {
+        const errors: unknown[] = [];
+        g.on('error', (e) => errors.push(e.target));
+        raiseGPUError('bad bind group');
+        raiseGPUError('bad bind group');
+        raiseGPUError('bad pipeline');
+        expect(errors).toEqual([
+            { kind: 'validation', message: 'graphGPU: bad bind group' },
+            { kind: 'validation', message: 'graphGPU: bad pipeline' },
+        ]);
+    });
+
+    it('calls onError, and falls back to the console without either', async () => {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        const onError = vi.fn();
+        const other = new GraphGPU({ canvas: c, onError });
+        await other.init();
+        raiseGPUError('oops');
+        expect(onError).toHaveBeenCalledWith({ kind: 'validation', message: 'graphGPU: oops' });
+        other.destroy();
+
+        installFakeWebGPU(c);
+        const console = vi.spyOn(globalThis.console, 'error').mockImplementation(() => {});
+        const quiet = new GraphGPU({ canvas: c });
+        await quiet.init();
+        raiseGPUError('oops');
+        expect(console).toHaveBeenCalledWith('graphGPU: oops');
+        console.mockRestore();
+        quiet.destroy();
+        c.remove();
+    });
+
+    it('says which allocation failed', async () => {
+        const errors: { kind: string; message: string }[] = [];
+        g.on('error', (e) => errors.push(e.target as { kind: string; message: string }));
+        await flushFrames(1);
+        gpu.allocationLimit = 64 * 1024;
+        for (let i = 0; i < 6000; i++) g.link(i % 10, 'e', (i + 3) % 10);
+        await flushFrames(2);
+        expect(errors[0].message).toMatch(/couldn't allocate the edge buffer for \d+ edges/);
+    });
+
+    it('retries after a device loss, then gives up loudly', async () => {
+        await flushFrames(1);
+        const errors: unknown[] = [];
+        g.on('error', (e) => errors.push(e.target));
+        vi.useFakeTimers();
+        try {
+            gpu.noAdapter = true;
+            loseDevice('unknown');
+            await vi.advanceTimersByTimeAsync(100);
+            expect(errors).toEqual([]); // still trying
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(errors).toEqual([{ kind: 'device-lost', message: expect.stringMatching(/couldn't be recovered/) }]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('recovers if a retry finds a device', async () => {
+        await flushFrames(1);
+        vi.useFakeTimers();
+        try {
+            gpu.noAdapter = true;
+            loseDevice('unknown');
+            await vi.advanceTimersByTimeAsync(100);
+            gpu.noAdapter = false;
+            await vi.advanceTimersByTimeAsync(10_000);
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(gpu.devices).toHaveLength(2);
+        gpu.draws = [];
+        expect(await framesDrawn(1, () => g.requestRender())).toBe(1);
+        expect(gpu.draws).toEqual([[6, 9], [6, 10]]);
     });
 });
 

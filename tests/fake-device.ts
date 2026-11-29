@@ -27,7 +27,17 @@ export const gpu = {
     stepDelta: 1,
     /** Devices handed out by the fake navigator.gpu */
     devices: [] as GPUDevice[],
+    /** Buffers bigger than this fail to allocate (out-of-memory error scope) */
+    allocationLimit: Infinity,
+    /** requestAdapter() finds nothing (e.g. the GPU process keeps crashing) */
+    noAdapter: false,
 };
+
+/** Fire an uncaptured GPU error on the most recent device */
+export function raiseGPUError(message: string): void {
+    const device = gpu.devices.at(-1) as unknown as { onuncapturederror?: (e: unknown) => void };
+    device?.onuncapturederror?.({ error: { message } });
+}
 
 /** Simulate losing the most recent device (driver reset, ...) */
 export function loseDevice(reason: string = 'unknown'): void {
@@ -97,6 +107,7 @@ export function fakeDevice(): GPUDevice {
     });
 
     const view = () => ({});
+    let scopeError: { message: string } | null = null;
     const device = {
         createShaderModule: () => ({}),
         createBindGroupLayout: () => ({}),
@@ -114,7 +125,16 @@ export function fakeDevice(): GPUDevice {
             if (buffer) positions = buffer;
             return {};
         },
-        createBuffer: (desc: GPUBufferDescriptor) => new FakeBuffer(desc.size),
+        createBuffer: (desc: GPUBufferDescriptor) => {
+            if (desc.size > gpu.allocationLimit) scopeError ??= { message: `allocation of ${desc.size} bytes failed` };
+            return new FakeBuffer(desc.size);
+        },
+        pushErrorScope: () => { scopeError = null; },
+        popErrorScope: async () => {
+            const error = scopeError;
+            scopeError = null;
+            return error;
+        },
         createCommandEncoder: () => {
             const cmd: FakeCommands = { dispatched: 0, rendered: false, copies: [] };
             let pipeline: { entryPoint?: string } = {};
@@ -196,7 +216,7 @@ export const WEBGPU_GLOBALS: Record<string, Record<string, number>> = {
 /** A `navigator.gpu` that hands out a new fake device per request */
 export function fakeNavigatorGPU() {
     return {
-        requestAdapter: async () => ({
+        requestAdapter: async () => gpu.noAdapter ? null : ({
             requestDevice: async () => {
                 const device = fakeDevice();
                 gpu.devices.push(device);
@@ -226,4 +246,6 @@ export function resetGPU(): void {
     gpu.devices = [];
     gpu.entryPoints = [];
     gpu.stepDelta = 1;
+    gpu.allocationLimit = Infinity;
+    gpu.noAdapter = false;
 }

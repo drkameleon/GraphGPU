@@ -159,6 +159,13 @@ export interface GraphGPUOptions {
      */
     onDeviceLost?: (info: { reason: string; message: string }) => void;
 
+    /**
+     * Called on GPU errors: validation errors, failed allocations, and
+     * a lost device that couldn't be recovered. Also sent as the
+     * `error` event. With neither, errors go to the console.
+     */
+    onError?: (error: GraphGPUError) => void;
+
     /** Track the canvas size automatically (ResizeObserver). Default: true */
     autoResize?: boolean;
 }
@@ -340,7 +347,8 @@ export type GraphGPUEventType =
     | 'layout:start'
     | 'layout:tick'
     | 'layout:stop'
-    | 'render:frame';
+    | 'render:frame'
+    | 'error';
 
 export interface GraphGPUEvent<T = unknown> {
     type: GraphGPUEventType;
@@ -351,6 +359,21 @@ export interface GraphGPUEvent<T = unknown> {
 }
 
 export type GraphGPUEventHandler<T = unknown> = (event: GraphGPUEvent<T>) => void;
+
+// -----------------------------------------------------------
+// Errors
+// -----------------------------------------------------------
+
+export interface GraphGPUError {
+    /**
+     * - `validation`: the GPU rejected a command (a bug, or a limit hit)
+     * - `out-of-memory`: an allocation failed
+     * - `internal`: the implementation failed (e.g. a shader too complex)
+     * - `device-lost`: the device was lost and couldn't be recovered
+     */
+    kind: 'validation' | 'out-of-memory' | 'internal' | 'device-lost';
+    message: string;
+}
 
 // -----------------------------------------------------------
 // Render stats (exposed per-frame)
