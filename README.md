@@ -127,6 +127,11 @@ new GraphGPU({
         visibleAtZoom?: number, // hide labels below this zoom level
         property?: string,      // node property to show (default: name, then title, then tag)
         maxLength?: number,     // truncate with an ellipsis
+        position?: 'inside' | 'below', // default 'inside'; below: wider, never overlapping each other
+        format?: (node) => string,     // label text (wins over property and style captions)
+        minNodeRadius?: number, // smallest on-screen radius with a label (default 16 inside, 4 below)
+        halo?: boolean | ColorInput,   // text outline for legibility (default: on below nodes)
+        edges?: false | { property?, color? }, // edge labels: off, or what / in which color (default: the tag)
     },
     renderer?: 'auto' | 'webgpu' | 'webgl', // default 'auto': WebGPU, else WebGL2
     onWebGPUUnavailable?: () => void,  // no way to draw at all (neither backend works)
@@ -238,6 +243,8 @@ Camera moves take `{ animate: ms }` (or `true`: 400 ms) to get there smoothly (e
 | `setEdgeWidth(px)` | Fixed edge width in CSS px (0: scale with node size) |
 | `setArrows(bool)` | Show/hide arrowheads at edge targets (tip on the target's circle) |
 | `setLabelsVisible(bool)` | Show or hide all labels (node + edge) |
+| `setEdgeLabelsVisible(bool)` | Show or hide edge labels only |
+| `setLabelOptions(opts)` | Change label options (merged), e.g. `{ position: 'below' }` |
 | `getTagColors()` | Get current tag→color assignments |
 | `requestRender()` | Redraw after changes the library can't detect (e.g. editing raw buffers) |
 | `getFps()` | Frames drawn per second (0 while idle) |

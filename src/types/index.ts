@@ -409,6 +409,30 @@ export interface LabelOptions {
 
     /** Max characters before truncation (with an ellipsis) */
     maxLength?: number;
+
+    /**
+     * Where node labels go: 'inside' the node (default; fitted to its
+     * width), or 'below' it (wider, kept from overlapping each other)
+     */
+    position?: 'inside' | 'below';
+
+    /** Label text of a node (undefined / '': no label); wins over `property` and style captions */
+    format?: (node: Node) => string | undefined;
+
+    /** Smallest on-screen node radius (CSS px) that gets a label. Default: 16 inside, 4 below */
+    minNodeRadius?: number;
+
+    /**
+     * An outline around the text, for legibility over edges: true (the
+     * background color) or a color. Default: true for labels below nodes
+     */
+    halo?: boolean | ColorInput;
+
+    /**
+     * Edge labels: false to hide them, or what to show (a property,
+     * default: the tag) and in which color
+     */
+    edges?: boolean | { property?: string; color?: ColorInput };
 }
 
 // -----------------------------------------------------------

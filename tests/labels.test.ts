@@ -27,6 +27,7 @@ interface DrawnText {
 }
 
 let drawn: DrawnText[] = [];
+let stroked: string[] = [];
 
 function recordingContext() {
     let tx = 0, ty = 0, angle = 0;
@@ -40,6 +41,11 @@ function recordingContext() {
         restore() { [tx, ty, angle] = stack.pop() ?? [0, 0, 0]; },
         scale() {},
         clearRect() {},
+        strokeStyle: '',
+        lineWidth: 1,
+        lineJoin: 'miter',
+        globalAlpha: 1,
+        strokeText(text: string) { stroked.push(text); },
         translate(x: number, y: number) {
             tx += x * Math.cos(angle) - y * Math.sin(angle);
             ty += x * Math.sin(angle) + y * Math.cos(angle);
@@ -112,6 +118,7 @@ async function scene(
 
 beforeEach(() => {
     drawn = [];
+    stroked = [];
     const original = HTMLCanvasElement.prototype.getContext;
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
         this: HTMLCanvasElement, type: string, ...args: unknown[]
@@ -276,5 +283,81 @@ describe('Label overlay placement', () => {
         expect(other.container.style.position).toBe('absolute');
         other.renderer.destroy();
         expect(other.container.style.position).toBe('absolute');
+    });
+});
+
+describe('Label options', () => {
+    /** Three labeled nodes in a row, `gap` apart (a node of size s: ~21 × s px radius here) */
+    async function row(labels: import('../src/types').LabelOptions, sizes = [5, 5, 5], gap = 0.4) {
+        const graph = new Graph();
+        const ids = sizes.map((size, i) => graph.addNode({ tag: 't', properties: { name: `node ${i}`, title: `T${i}` }, x: (i - 1) * gap, y: 0, size }));
+        const canvas = document.createElement('canvas');
+        document.body.appendChild(canvas);
+        vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+            left: 0, top: 0, right: W, bottom: H, width: W, height: H, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        Object.defineProperty(canvas, 'clientWidth', { value: W });
+        Object.defineProperty(canvas, 'clientHeight', { value: H });
+        installFakeWebGPU(canvas);
+        const renderer = new Renderer(graph, { canvas, pixelRatio: 1, nodeSize: 6, labels });
+        await renderer.init();
+        renderer.initLabelOverlay();
+        return { graph, renderer, ids };
+    }
+
+    it('puts labels below small nodes, with a halo', async () => {
+        const { renderer } = await row({ position: 'below' });
+        renderer.renderFrame(0);
+        expect(drawn.map((d) => d.text).sort()).toEqual(['node 0', 'node 1', 'node 2']);
+        const node = drawn.find((d) => d.text === 'node 1')!;
+        expect(node.x).toBeCloseTo(W / 2);
+        expect(node.y).toBeGreaterThan(H / 2 + 10); // below the node's center
+        expect(stroked).toHaveLength(3);
+        renderer.destroy();
+    });
+
+    it("doesn't let labels below nodes overlap", async () => {
+        const { renderer } = await row({ position: 'below' }, [5, 5, 5], 0.05);
+        renderer.renderFrame(0);
+        expect(drawn.length).toBeLessThan(3);
+        renderer.destroy();
+    });
+
+    it('labels hovered and selected nodes, even small ones, first', async () => {
+        // ~6 px radius: too small for labels inside
+        const { renderer, ids } = await row({}, [0.3, 0.3, 0.3], 0.05);
+        renderer.renderFrame(0);
+        expect(drawn).toHaveLength(0); // too small for labels inside
+        renderer.setSelection(ids[0], true);
+        renderer.setHovered(ids[2]);
+        renderer.renderFrame(16);
+        expect(drawn.map((d) => d.text).sort()).toEqual(['node 0', 'node 2']);
+        renderer.destroy();
+    });
+
+    it('formats labels', async () => {
+        const { renderer } = await row({ position: 'below', format: (n) => n.properties.title === 'T1' ? '' : `#${n.properties.title}` });
+        renderer.renderFrame(0);
+        expect(drawn.map((d) => d.text).sort()).toEqual(['#T0', '#T2']);
+        renderer.destroy();
+    });
+
+    it('takes edge label options: off, a property, a color', async () => {
+        // ~84 px radius, 350 px apart: room for an edge label in between
+        const { graph, renderer, ids } = await row({}, [4, 4, 4], 1);
+        graph.addEdge({ tag: 'KNOWS', source: ids[0], target: ids[1], properties: { since: 1999 } });
+        renderer.renderFrame(0);
+        expect(drawn.some((d) => d.text === 'KNOWS')).toBe(true);
+        drawn = [];
+        renderer.setLabelOptions({ edges: { property: 'since', color: '#ff0000' } });
+        renderer.renderFrame(16);
+        const label = drawn.find((d) => d.text === '1999')!;
+        expect(label.fill).toBe('#ff0000');
+        drawn = [];
+        renderer.setLabelOptions({ edges: false });
+        renderer.renderFrame(32);
+        expect(drawn.some((d) => d.text === '1999' || d.text === 'KNOWS')).toBe(false);
+        expect(drawn.some((d) => d.text === 'node 0')).toBe(true); // node labels stay
+        renderer.destroy();
     });
 });
