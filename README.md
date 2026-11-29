@@ -232,6 +232,7 @@ g.startLayout({
     springConstant: 0.06,          // spring stiffness
     edgeWeightInfluence: 1,        // stiffness × weight^influence (0 = ignore weights; capped at 50×)
     degreeMass: true,              // mass = 1 + degree (vs the median): hubs push harder, move slower
+    preventOverlap: true,          // push apart nodes whose circles overlap (radius from node sizes)
     centralGravity: 0.012,         // pull toward center
     damping: 0.18,                 // velocity friction
     timestep: 0.35,                // integration step

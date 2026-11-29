@@ -21,6 +21,18 @@ export function springFactor(weight: number, influence: number): number {
 }
 
 /**
+ * Stiffness of the push between overlapping nodes (per unit of
+ * overlap): far above the springs', so a crowd squeezed together by
+ * gravity only overlaps a little, but within the integration's
+ * stability limit even for the lightest nodes (ω·dt < 2 with
+ * ω² = k·(1/mi + 1/mj), masses ≥ MIN_MASS, default dt).
+ */
+export const OVERLAP_STIFFNESS = 2;
+
+/** Node radius in world units per unit of node size, by default (node size 6 → 0.06) */
+export const DEFAULT_RADIUS_SCALE = 0.06;
+
+/**
  * Floor on a node's (relative) mass: lighter nodes would get their
  * springs so stiff that the integration goes unstable.
  */
