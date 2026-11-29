@@ -123,7 +123,7 @@ new GraphGPU({
         highlightNeighbors?,    // hover (or select) a node: it, its edges and neighbors stand out, the rest fades
         keyboard?,              // keyboard navigation (default: on, see below)
         ariaLabel?: string,     // the canvas's accessible name (default: 'Graph')
-        gpuPicking?: boolean | 'auto', // hover via GPU picking (default 'auto': while the GPU layout runs)
+        gpuPicking?: boolean | 'auto', // hover & box selection on the GPU (default 'auto': while the GPU layout runs)
     },
     labels?: {
         enabled?: boolean,      // default: true
