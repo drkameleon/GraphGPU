@@ -19,7 +19,7 @@ import {
     GRID_COUNT_SHADER, GRID_SCAN_SHADER, GRID_SCATTER_SHADER,
     GRID_MASS_SHADER, GRID_FORCES_SHADER,
 } from '../shaders/index';
-import { resolveLayoutOptions, springFactor } from './options';
+import { resolveLayoutOptions, springFactor, baseMass } from './options';
 import type { Graph } from '../core/Graph';
 
 export interface GPUForceConfig {
@@ -28,6 +28,8 @@ export interface GPUForceConfig {
     springConstant: number;
     /** Spring stiffness × weight^influence (0: weights ignored) */
     edgeWeightInfluence: number;
+    /** Node mass = 1 + degree, relative to the mean (see LayoutOptions) */
+    degreeMass: boolean;
     centralGravity: number;
     damping: number;
     timestep: number;
@@ -49,6 +51,7 @@ const DEFAULTS: GPUForceConfig = {
     springLength: 0.2,
     springConstant: 0.06,
     edgeWeightInfluence: 1,
+    degreeMass: true,
     centralGravity: 0.012,
     damping: 0.18,
     timestep: 0.35,
@@ -150,6 +153,7 @@ export class GPUForceLayout {
     private uploadedVersion = -1;
     private uploadedNeighbors = 0;
     private uploadedWeights = -1;
+    private baseMass = 0;
 
     private target: PositionTarget | null;
     private sharing = false;
@@ -393,6 +397,10 @@ export class GPUForceLayout {
             this.device.queue.writeBuffer(this.neighborsBuffer, 0, springs);
         }
         this.uploadedNeighbors = springs.length / 2;
+        // A typical node's mass (degreeMass), 0 = off
+        this.baseMass = this.config.degreeMass
+            ? baseMass((i) => offsets[i + 1] - offsets[i], this.graph.sizes, n)
+            : 0;
         this.uploadedWeights = this.graph.edgeWeightVersion;
     }
 
@@ -435,6 +443,7 @@ export class GPUForceLayout {
         f32[10] = this.gridMinX;
         f32[11] = this.gridMinY;
         f32[12] = this.gridCellSize;
+        f32[13] = this.baseMass;
         this.device.queue.writeBuffer(this.paramsBuffer, 0, buf);
     }
 
@@ -486,7 +495,7 @@ export class GPUForceLayout {
                 count: this.kernel(GRID_COUNT_SHADER, 'cs_grid_count', [U, R, R, S, S]),
                 scan: this.kernel(GRID_SCAN_SHADER, 'cs_grid_scan', [U, S, S, S]),
                 scatter: this.kernel(GRID_SCATTER_SHADER, 'cs_grid_scatter', [U, R, S, S]),
-                mass: this.kernel(GRID_MASS_SHADER, 'cs_grid_mass', [U, R, R, R, S, S]),
+                mass: this.kernel(GRID_MASS_SHADER, 'cs_grid_mass', [U, R, R, R, S, S, R]),
                 forces: this.kernel(GRID_FORCES_SHADER, 'cs_grid_forces', [U, R, R, R, R, S, R, R, R]),
             };
         }
@@ -543,7 +552,10 @@ export class GPUForceLayout {
         bind(grid.count, [this.paramsBuffer, this.positionsBuffer, this.sizesBuffer, this.cellOf, this.cellCount!]);
         bind(grid.scan, [this.paramsBuffer, this.cellCount!, this.cellStart!, this.cellCursor!]);
         bind(grid.scatter, [this.paramsBuffer, this.cellOf, this.cellCursor!, this.sorted!]);
-        bind(grid.mass, [this.paramsBuffer, this.positionsBuffer, this.cellStart!, this.sorted!, this.cellMass!, this.cellCount!]);
+        bind(grid.mass, [
+            this.paramsBuffer, this.positionsBuffer, this.cellStart!, this.sorted!,
+            this.cellMass!, this.cellCount!, this.offsetsBuffer,
+        ]);
         bind(grid.forces, [
             this.paramsBuffer, this.positionsBuffer, this.sizesBuffer, this.neighborsBuffer,
             this.offsetsBuffer, this.forcesBuffer, this.cellStart!, this.sorted!, this.cellMass!,

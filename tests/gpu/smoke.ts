@@ -279,6 +279,18 @@ layout.destroy();
     pl.destroy();
 }
 
+/** degreeMass: 1 + degree (no self-loops) over 1 + the (lower) median degree, at least 0.25 */
+function degreeMasses(g: Graph, n: number): Float64Array {
+    const deg = new Float64Array(n);
+    for (const id of g.activeEdgeIds()) {
+        const a = g.edgeIndices[id * 2], b = g.edgeIndices[id * 2 + 1];
+        if (a === b) continue;
+        deg[a]++; deg[b]++;
+    }
+    const median = Float64Array.from(deg).sort()[(n - 1) >> 1];
+    return deg.map((d) => Math.max((1 + d) / (1 + median), 0.25));
+}
+
 // -----------------------------------------------------------
 // Physics: one GPU step vs a plain CPU implementation
 // -----------------------------------------------------------
@@ -305,6 +317,7 @@ layout.destroy();
     let k = 0;
     for (const id of pg.activeEdgeIds()) pg.setEdgeWeight(id, [1, 2.5, 0.3, 0, 80][k++ % 5]);
     const factor = (id: number) => Math.min(Math.max(pg.edgeWeights[id], 0), 50);
+    const mass = degreeMasses(pg, N);
 
     const x0 = Array.from(pg.positions.subarray(0, N * 2));
 
@@ -317,7 +330,7 @@ layout.destroy();
             const dx = x0[i * 2] - x0[j * 2], dy = x0[i * 2 + 1] - x0[j * 2 + 1];
             const d = Math.hypot(dx, dy);
             if (d < 0.0001) continue; // coincident: direction is arbitrary, checked separately
-            const mag = P.G / (d * d);
+            const mag = P.G * mass[j] / (d * d);
             fx -= (dx / d) * mag;
             fy -= (dy / d) * mag;
         }
@@ -333,8 +346,8 @@ layout.destroy();
         const dx = x0[a * 2] - x0[b * 2], dy = x0[a * 2 + 1] - x0[b * 2 + 1];
         const d = Math.max(Math.hypot(dx, dy), 0.0001);
         const sf = P.K * factor(id) * (P.L - d) / d;
-        ref[a * 2] += dx * sf; ref[a * 2 + 1] += dy * sf;
-        ref[b * 2] -= dx * sf; ref[b * 2 + 1] -= dy * sf;
+        ref[a * 2] += dx * sf / mass[a]; ref[a * 2 + 1] += dy * sf / mass[a];
+        ref[b * 2] -= dx * sf / mass[b]; ref[b * 2 + 1] -= dy * sf / mass[b];
     }
 
     device.pushErrorScope('validation');
@@ -393,6 +406,7 @@ layout.destroy();
         pg.addEdge({ tag: 'r', source: Math.floor(rand() * N), target: Math.floor(rand() * N) });
     }
     const x0 = Float64Array.from(pg.positions.subarray(0, N * 2));
+    const mass = degreeMasses(pg, N);
 
     // Exact reference: O(n²) repulsion + springs + gravity
     const ref = new Float64Array(N * 2);
@@ -405,7 +419,7 @@ layout.destroy();
             const d2 = dx * dx + dy * dy;
             if (d2 < 1e-8) continue;
             const d = Math.sqrt(d2);
-            const mag = P.G / d2;
+            const mag = P.G * mass[j] / d2;
             fx -= (dx / d) * mag;
             fy -= (dy / d) * mag;
         }
@@ -419,8 +433,8 @@ layout.destroy();
         const dx = x0[a * 2] - x0[b * 2], dy = x0[a * 2 + 1] - x0[b * 2 + 1];
         const d = Math.max(Math.hypot(dx, dy), 0.0001);
         const sf = P.K * (P.L - d) / d;
-        ref[a * 2] += dx * sf; ref[a * 2 + 1] += dy * sf;
-        ref[b * 2] -= dx * sf; ref[b * 2 + 1] -= dy * sf;
+        ref[a * 2] += dx * sf / mass[a]; ref[a * 2 + 1] += dy * sf / mass[a];
+        ref[b * 2] -= dx * sf / mass[b]; ref[b * 2 + 1] -= dy * sf / mass[b];
     }
 
     device.pushErrorScope('validation');

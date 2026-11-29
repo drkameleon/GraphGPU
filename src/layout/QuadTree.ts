@@ -67,6 +67,8 @@ export class QuadTree {
     private walkStack: Int32Array;
     /** Per-body link to the next body in the same leaf (-1 = end) */
     private nextBody: Int32Array = new Int32Array(0);
+    /** Per-body mass (null: all 1) */
+    private masses: Float32Array | null = null;
 
     constructor() {
         this.capacity = INITIAL_POOL;
@@ -88,10 +90,12 @@ export class QuadTree {
      * @param positions  Interleaved [x0, y0, x1, y1, ...] array
      * @param sizes      Per-node sizes (used to skip inactive nodes with size <= 0)
      * @param nodeCount  Number of nodes (not array length)
+     * @param masses     Per-node masses (default: all 1)
      */
-    build(positions: Float32Array, sizes: Float32Array, nodeCount: number): void {
+    build(positions: Float32Array, sizes: Float32Array, nodeCount: number, masses: Float32Array | null = null): void {
         this.count = 0;
         this.root = -1;
+        this.masses = masses;
 
         if (this.nextBody.length < nodeCount) {
             this.nextBody = new Int32Array(nodeCount);
@@ -153,7 +157,8 @@ export class QuadTree {
      * @param py        Node's Y position
      * @param G         Gravitational constant (negative = repulsive)
      * @param theta     Approximation parameter (0.3–0.5 typical)
-     * @returns         [fx, fy] force components
+     * @returns         [fx, fy] force components (per unit mass of
+     *                  the node: the other bodies' masses count)
      */
     computeForce(
         nodeId: number,
@@ -166,6 +171,7 @@ export class QuadTree {
 
         let fx = 0;
         let fy = 0;
+        const masses = this.masses;
 
         // Iterative tree walk using pre-allocated stack
         let stack = this.walkStack;
@@ -194,15 +200,16 @@ export class QuadTree {
             if (firstBody >= 0) {
                 for (let j = firstBody; j >= 0; j = this.nextBody[j]) {
                     if (j === nodeId) continue;
+                    const mj = masses ? masses[j] : 1;
 
                     if (rawDistSq < COINCIDENT_DIST_SQ) {
                         // Coincident: push apart along a fixed per-pair direction
                         const [ux, uy] = coincidentDirection(nodeId, j);
-                        const forceMag = G / (COINCIDENT_PUSH_DIST * COINCIDENT_PUSH_DIST);
+                        const forceMag = G * mj / (COINCIDENT_PUSH_DIST * COINCIDENT_PUSH_DIST);
                         fx -= ux * forceMag;
                         fy -= uy * forceMag;
                     } else {
-                        const forceMag = G / distSq;
+                        const forceMag = G * mj / distSq;
                         fx -= (dx / dist) * forceMag;
                         fy -= (dy / dist) * forceMag;
                     }
@@ -274,12 +281,14 @@ export class QuadTree {
             this.pool[base + CHILD_0] >= 0 || this.pool[base + CHILD_1] >= 0 ||
             this.pool[base + CHILD_2] >= 0 || this.pool[base + CHILD_3] >= 0;
 
+        const bodyMass = this.masses ? this.masses[bodyId] : 1;
+
         // Case 1: Empty leaf — place body here
         if (existingBody < 0 && !hasChildren) {
             this.pool[base + BODY_ID] = bodyId;
             this.pool[base + COM_X] = bx;
             this.pool[base + COM_Y] = by;
-            this.pool[base + MASS] = 1;
+            this.pool[base + MASS] = bodyMass;
             this.nextBody[bodyId] = -1;
             return;
         }
@@ -294,9 +303,9 @@ export class QuadTree {
                 const m = this.pool[base + MASS];
                 this.nextBody[bodyId] = this.nextBody[existingBody];
                 this.nextBody[existingBody] = bodyId;
-                this.pool[base + COM_X] = (oldX * m + bx) / (m + 1);
-                this.pool[base + COM_Y] = (oldY * m + by) / (m + 1);
-                this.pool[base + MASS] = m + 1;
+                this.pool[base + COM_X] = (oldX * m + bx * bodyMass) / (m + bodyMass);
+                this.pool[base + COM_Y] = (oldY * m + by * bodyMass) / (m + bodyMass);
+                this.pool[base + MASS] = m + bodyMass;
                 return;
             }
 

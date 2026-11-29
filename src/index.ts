@@ -460,6 +460,7 @@ export class GraphGPU {
         springLength?: number;
         springConstant?: number;
         edgeWeightInfluence?: number;
+        degreeMass?: boolean;
         centralGravity?: number;
         damping?: number;
         timestep?: number;
@@ -545,6 +546,7 @@ export class GraphGPU {
         springLength?: number;
         springConstant?: number;
         edgeWeightInfluence?: number;
+        degreeMass?: boolean;
         centralGravity?: number;
         damping?: number;
         timestep?: number;

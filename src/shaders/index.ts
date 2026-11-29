@@ -2,6 +2,8 @@
 // graphGPU - WGSL Shaders
 // ============================================================
 
+import { MIN_MASS } from '../layout/options';
+
 /** Node vertex + fragment shader (instanced quads with SDF circles + selection halo) */
 export const NODE_SHADER = /* wgsl */ `
 
@@ -287,14 +289,26 @@ struct ForceParams {
   gridMinX: f32,               // grid repulsion: origin
   gridMinY: f32,
   cellSize: f32,               // grid repulsion: cell size (world units)
-  _pad1: f32,
+  baseMass: f32,               // degreeMass: 1 + median degree (0 = all masses 1)
   _pad2: f32,
   _pad3: f32,
 };
 `;
 
-/** Springs (from node i's own neighbor list) + central gravity */
+/** Node mass: 1 + degree (from the CSR offsets), relative to a typical node's */
+const MASS_OF = /* wgsl */ `
+fn massOf(j: u32) -> f32 {
+  if (params.baseMass <= 0.0) { return 1.0; }
+  return max(f32(1u + offsets[j + 1u] - offsets[j]) / params.baseMass, ${MIN_MASS.toFixed(4)});
+}
+`;
+
+/**
+ * Springs (from node i's own neighbor list) + central gravity, per
+ * unit mass (springs pull a heavy node less; gravity pulls all alike)
+ */
 const SPRINGS_AND_GRAVITY = /* wgsl */ `
+${MASS_OF}
 fn springsAndGravity(i: u32, pos_i: vec2f) -> vec2f {
   var force = vec2f(0.0, 0.0);
   // vis.js: springForce = springConstant * (springLength - distance) / distance
@@ -309,6 +323,7 @@ fn springsAndGravity(i: u32, pos_i: vec2f) -> vec2f {
     let dist = max(length(delta), 0.0001);
     force += delta * (k * (params.springLength - dist) / dist);
   }
+  force = force / massOf(i);
   // vis.js: gravityForce = centralGravity / distance
   let toCenter = -pos_i;
   let dc = max(length(toCenter), 0.0001);
@@ -348,7 +363,7 @@ ${FORCE_PARAMS}
 
 const TILE: u32 = 64u;
 var<workgroup> tilePos: array<vec2f, 64>;
-var<workgroup> tileActive: array<u32, 64>;
+var<workgroup> tileMass: array<f32, 64>;  // 0 = inactive
 
 ${PAIR_DIRECTION}
 ${SPRINGS_AND_GRAVITY}
@@ -370,8 +385,9 @@ fn cs_forces(
     isActive = sizes[i] > 0.0;
   }
 
-  // Repulsion: F = G / dist² (G < 0 → push apart), over all nodes,
-  // one tile of positions at a time through workgroup memory.
+  // Repulsion: F = G·mi·mj / dist² (G < 0 → push apart), per unit
+  // mass (so mj), over all nodes, one tile of positions at a time
+  // through workgroup memory.
   // Every thread takes part in loading tiles (barriers need uniform flow).
   var force = vec2f(0.0, 0.0);
   let G = params.gravitationalConstant;
@@ -380,16 +396,16 @@ fn cs_forces(
     let j = t * TILE + lid.x;
     if (j < n) {
       tilePos[lid.x] = positions[j];
-      tileActive[lid.x] = select(0u, 1u, sizes[j] > 0.0);
+      tileMass[lid.x] = select(0.0, massOf(j), sizes[j] > 0.0);
     } else {
-      tileActive[lid.x] = 0u;
+      tileMass[lid.x] = 0.0;
     }
     workgroupBarrier();
 
     if (isActive) {
       for (var k = 0u; k < TILE; k++) {
         let jj = t * TILE + k;
-        if (jj == i || tileActive[k] == 0u) { continue; }
+        if (jj == i || tileMass[k] == 0.0) { continue; }
         var delta = pos_i - tilePos[k];
         var dist = length(delta);
         if (dist < 0.0001) {
@@ -397,7 +413,7 @@ fn cs_forces(
           dist = 0.01;
           delta = pairDirection(i, jj) * dist;
         }
-        force -= (delta / dist) * (G / (dist * dist));
+        force -= (delta / dist) * (G * tileMass[k] / (dist * dist));
       }
     }
     workgroupBarrier();
@@ -557,6 +573,8 @@ ${FORCE_PARAMS}
 @group(0) @binding(3) var<storage, read> sorted: array<u32>;
 @group(0) @binding(4) var<storage, read_write> cellMass: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> cellCount: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read> offsets: array<u32>;
+${MASS_OF}
 
 @compute @workgroup_size(64)
 fn cs_grid_mass(@builtin(global_invocation_id) gid: vec3u) {
@@ -565,8 +583,13 @@ fn cs_grid_mass(@builtin(global_invocation_id) gid: vec3u) {
   let first = cellStart[c];
   let last = cellStart[c + 1u];
   var sum = vec2f(0.0, 0.0);
-  for (var k = first; k < last; k++) { sum += positions[sorted[k]]; }
-  let m = f32(last - first);
+  var m = 0.0;
+  for (var k = first; k < last; k++) {
+    let j = sorted[k];
+    let mj = massOf(j);
+    sum += positions[j] * mj;
+    m += mj;
+  }
   cellMass[c] = vec4f(select(vec2f(0.0, 0.0), sum / m, m > 0.0), m, 0.0);
   atomicStore(&cellCount[c], 0u);
 }
@@ -620,7 +643,7 @@ fn cs_grid_forces(@builtin(global_invocation_id) gid: vec3u) {
             dist = 0.01;
             delta = pairDirection(i, j) * dist;
           }
-          force -= (delta / dist) * (G / (dist * dist));
+          force -= (delta / dist) * (G * massOf(j) / (dist * dist));
         }
       } else {
         // Far: the whole cell as one mass at its center of mass
