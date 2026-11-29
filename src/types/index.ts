@@ -167,7 +167,10 @@ export interface GraphGPUOptions {
 // Layout
 // -----------------------------------------------------------
 
-export type LayoutType = 'force' | 'force-gpu' | 'circular' | 'grid' | 'none';
+export type LayoutType =
+    | 'force' | 'force-gpu'
+    | 'circular' | 'grid' | 'hierarchical' | 'tree' | 'radial' | 'concentric'
+    | 'none';
 
 export interface LayoutOptions {
     /**

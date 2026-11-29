@@ -164,6 +164,9 @@ Node and edge ids are never reused: once a node is removed, its id stops working
 | `startGPULayout(opts?)` | Start GPU compute layout (falls back to CPU if unavailable); stops by itself once settled |
 | `stopGPULayout()` | Stop and destroy GPU layout resources |
 | `applyLayout('circular' \| 'grid', opts?)` | Arrange nodes instantly (grouped by tag), no simulation |
+| `applyLayout('hierarchical', opts?)` | Layers along edge direction (DAGs: dependencies, lineage, org charts); `direction`: `'TB'` (default), `'BT'`, `'LR'`, `'RL'` |
+| `applyLayout('tree' \| 'radial', opts?)` | A tree from `roots` (ids or keys; default: one per component), parents centered over their children; `'radial'` puts it on rings around the root |
+| `applyLayout('concentric', opts?)` | Rings by `value(node)` (default: degree), highest in the middle |
 | `setAnimated(bool)` | Enable live physics mode (layout never auto-stops) |
 | `pinNode(nodeId)` | Pin a node (excluded from physics, position set manually); kept across layout restarts until unpinned or removed |
 | `unpinNode(nodeId)` | Unpin a node (rejoin physics simulation) |
