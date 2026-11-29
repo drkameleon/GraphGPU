@@ -39,10 +39,41 @@ export interface Node {
     readonly b: number;
     readonly a: number;
     readonly properties: Record<string, unknown>;
+    /** Its own shape, border and icon / image, where set */
+    readonly shape?: NodeShape;
+    readonly borderWidth?: number;
+    readonly borderColor?: [number, number, number, number];
+    readonly icon?: string;
+    readonly image?: ImageSource;
+}
+
+/** Node shapes */
+export type NodeShape = 'circle' | 'square' | 'diamond' | 'triangle' | 'hexagon';
+
+/**
+ * A node image: a URL (loaded, cross-origin needs CORS), or anything
+ * drawable on a canvas (an <img>, <canvas>, ImageBitmap...)
+ */
+export type ImageSource = string | CanvasImageSource;
+
+/** A node's own appearance besides color and size; null (or left out) goes back to the default */
+export interface NodeStyle {
+    shape?: NodeShape | null;
+    /** Border width, CSS px (0: none; default: a thin darker rim) */
+    borderWidth?: number | null;
+    borderColor?: ColorInput | null;
+    /**
+     * A glyph drawn in the middle of the node: a character or emoji
+     * (any font: see the iconFont option). Single-color glyphs take
+     * a color that stands out on the node; colored ones keep theirs.
+     */
+    icon?: string | null;
+    /** An image filling the node (avatars, logos) */
+    image?: ImageSource | null;
 }
 
 /** Minimal input to create a node */
-export interface NodeInput {
+export interface NodeInput extends NodeStyle {
     tag: string;
     /** Unique external key (e.g. its database id) to look it up by */
     key?: string;
@@ -160,6 +191,13 @@ export interface GraphGPUOptions {
 
     /** Arrowheads at the target end of edges, for directed graphs. Default: false */
     arrows?: boolean;
+
+    /**
+     * Font (CSS font-family) for node icons, e.g. an icon font like
+     * '"Material Symbols Outlined"' (loaded by the page). Default:
+     * the system emoji fonts, then sans-serif
+     */
+    iconFont?: string;
 
     /** Active color palette */
     palette?: Palette | string;

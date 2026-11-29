@@ -6,7 +6,7 @@ import type {
     GraphGPUOptions, NodeId, EdgeId, NodeRef, EdgeRef,
     Node, Edge,
     GraphGPUEventType, GraphGPUEventHandler,
-    CameraState, Palette, LayoutOptions, ColorInput, EdgeDash, EdgeStyle,
+    CameraState, Palette, LayoutOptions, ColorInput, EdgeDash, EdgeStyle, NodeStyle,
 } from './types';
 import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
@@ -50,8 +50,8 @@ const now: () => number = typeof performance !== 'undefined'
     ? () => performance.now()
     : () => Date.now();
 
-/** Options for put() */
-export interface PutOptions {
+/** Options for put() (and its own shape, border, icon / image) */
+export interface PutOptions extends NodeStyle {
     x?: number;
     y?: number;
     size?: number;
@@ -66,8 +66,8 @@ export interface PutOptions {
     near?: NodeRef;
 }
 
-/** Changes for update(): only what's given changes */
-export interface NodeUpdate {
+/** Changes for update(): only what's given changes (shape, border, icon, image: null resets) */
+export interface NodeUpdate extends NodeStyle {
     tag?: string;
     /** Merged into the node's properties (or replaces them, see `replaceProperties`) */
     properties?: Record<string, unknown>;
@@ -352,6 +352,11 @@ export class GraphGPU {
             y,
             size: renderOpts?.size,
             color: renderOpts?.color,
+            shape: renderOpts?.shape,
+            borderWidth: renderOpts?.borderWidth,
+            borderColor: renderOpts?.borderColor,
+            icon: renderOpts?.icon,
+            image: renderOpts?.image,
         });
         if (x === undefined && y === undefined) {
             if (near >= 0) this.placeNear(slot, near, this.trackFresh(slot, true)!);
@@ -581,6 +586,10 @@ export class GraphGPU {
         if (changes.color === null) graph.resetNodeColor(slot);
         else if (changes.color !== undefined) graph.setNodeColor(slot, parseColor(changes.color));
         if (changes.size !== undefined) graph.setNodeSize(slot, changes.size);
+        if (changes.shape !== undefined || changes.borderWidth !== undefined || changes.borderColor !== undefined ||
+            changes.icon !== undefined || changes.image !== undefined) {
+            graph.setNodeStyle(slot, changes);
+        }
         if (changes.x !== undefined || changes.y !== undefined) {
             graph.setNodePosition(slot,
                 changes.x ?? graph.positions[slot * 2],

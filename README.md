@@ -139,7 +139,7 @@ new GraphGPU({
 
 | Method | Description |
 |--------|-------------|
-| `put(tag, properties?, opts?)` | Add a node with a tag and optional properties (`opts`: `x`, `y`, `size`, `color`, `key`, `near`) |
+| `put(tag, properties?, opts?)` | Add a node with a tag and optional properties (`opts`: `x`, `y`, `size`, `color`, `key`, `near`, and its look: `shape`, `borderWidth`, `borderColor`, `icon`, `image`) |
 | `putMany(tag, items)` | Add many nodes at once |
 | `link(source, tag, target, properties?, opts?)` | Add an edge (supports arrays for batch linking; `opts`: `key`, `weight`, `width`, `opacity`, `dash`); throws if an endpoint doesn't exist |
 | `unput(nodeId)` | Remove a node and its connected edges |
@@ -161,6 +161,15 @@ new GraphGPU({
 Nodes and edges can be given an external key (e.g. their database id): `put('Person', { name: 'Alice' }, { key: 'n:42' })`, `link('n:42', 'KNOWS', 'n:77', {}, { key: 'r:9' })`. Keys are unique strings, usable anywhere an id is (`what('n:42')`, `unput('n:42')`, `selectNodes(['n:42'])`...), and reported as `key` in nodes, edges and events.
 
 New nodes start next to their neighbors: once a layout has run, a node added without `x`/`y` moves next to the first node it's linked to (between them, for several), instead of somewhere random, so expanding a node doesn't send its neighbors flying across the graph. `put(tag, props, { near: id })` places it right away. Before any layout, nodes keep their seeded spots, so a first load is laid out as a whole.
+
+Nodes can be a `'circle'` (default), `'square'`, `'diamond'`, `'triangle'` or `'hexagon'`, with a border (`borderWidth` in CSS px, `borderColor`), and carry an `icon` (a character, emoji or icon-font glyph: plain glyphs are drawn in whatever stands out on the node, emoji keep their colors; set `iconFont` for icon fonts) or an `image` (a URL or anything drawable: an `<img>`, canvas, ImageBitmap) filling the node:
+
+```typescript
+g.put('Person', { name: 'Ann' }, { image: '/avatars/ann.jpg', borderWidth: 2, borderColor: '#fff' });
+g.put('Movie', { title: 'Heat' }, { shape: 'square', icon: '🎬' });
+```
+
+Icons and images are drawn once into a texture atlas (up to 512 different ones).
 
 Hidden nodes and edges keep everything (ids, positions, properties, selection) but aren't drawn, labeled, picked or box-selected, and `fitView()` leaves them out: `g.filter((n) => n.tag !== 'Movie', (e) => e.tag === 'KNOWS')`. Hiding a node hides its edges. Layouts still move hidden nodes, so they come back in place.
 

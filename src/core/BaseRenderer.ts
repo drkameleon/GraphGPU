@@ -15,6 +15,7 @@ import type { Graph } from './Graph';
 import { Camera } from './Camera';
 import { DIM_OPACITY } from '../shaders';
 import { curveControl } from './EdgeCurves';
+import { IconAtlas, type AtlasLevel } from './IconAtlas';
 import { parseColor } from '../utils/color';
 import { offsetWithin } from '../utils/dom';
 
@@ -23,8 +24,8 @@ import { offsetWithin } from '../utils/dom';
 // -----------------------------------------------------------
 
 // NodeUniforms: camera (3×vec4) + viewport (vec2) + time (f32) + nodeScale (f32)
-//               + dim + minNodePx + maxNodePx (+ 1 pad)
-export const NODE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1 + 4); // 80 bytes
+//               + dim + minNodePx + maxNodePx + atlasRows + pixelRatio (+ 3 pad)
+export const NODE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1 + 4 + 4); // 96 bytes
 
 // EdgeUniforms: camera (3×vec4) + viewport (vec2) + edgeOpacity + nodeScale
 //               + edgeWidth + arrows + dim (+ 1 pad) + minNodePx + maxNodePx (+ 2 pad)
@@ -100,6 +101,10 @@ export abstract class BaseRenderer {
     protected abstract writePosition(slot: number, x: number, y: number): void;
     /** Write nodeFlags[from, to) */
     protected abstract writeFlags(from: number, to: number): void;
+    /** Write the first n nodes' style words (nodeStyleData, 2 per node) */
+    protected abstract writeStyles(n: number): void;
+    /** (Re)upload the icon atlas: premultiplied RGBA levels, the first one ATLAS_COLUMNS × rows cells */
+    protected abstract writeAtlas(levels: AtlasLevel[]): void;
     /** Write edgeData / curveData entries [first, first + count) */
     protected abstract writeEdges(first: number, count: number): void;
     protected abstract writeCurves(first: number, count: number): void;
@@ -155,6 +160,18 @@ export abstract class BaseRenderer {
     protected gpuEdgeCapacity: number = 0;
 
     // Selection state (CPU-side, uploaded per frame)
+    /**
+     * Per node, 2 words: shape (3 bits) | border width × 4 + 1 (13 bits,
+     * 0: the default rim) << 3 | icon cell + 1 (14 bits) << 16 | image
+     * << 30 | tint << 31; border color (rgba8, 0: default)
+     */
+    protected nodeStyleData: Uint32Array = new Uint32Array(0);
+    /** The graph's node styles / the atlas as last uploaded */
+    protected stylesVersion: number = -1;
+    protected atlasVersion: number = 0;
+    /** Node icons and images */
+    protected atlas: IconAtlas;
+
     /** Per node: NODE_SELECTED | NODE_HIDDEN (uploaded when they change) */
     protected nodeFlags: Uint32Array = new Uint32Array(0);
     selectionDirty: boolean = false;
@@ -226,6 +243,10 @@ export abstract class BaseRenderer {
             ? parseColor(options.background)
             : [0.02, 0.02, 0.04, 1.0] as [number, number, number, number];
         this.backgroundColor = bg as [number, number, number, number];
+
+        this.atlas = new IconAtlas(options.iconFont);
+        this.atlas.onChange = () => this.invalidate();
+        this.atlas.onWarning = (message) => this.reportError('limit', message);
 
         // (shared, when one renderer takes over from another)
         this.camera = camera ?? new Camera(
@@ -502,6 +523,13 @@ export abstract class BaseRenderer {
         if (all) {
             this.writeColors(n);
             this.writeSizes(n);
+            this.packNodeStyles(n);
+            this.writeStyles(n);
+        }
+        // Icons / images drawn (or loaded) since: the atlas goes up again
+        if (this.atlas.used && this.atlas.version !== this.atlasVersion) {
+            this.atlasVersion = this.atlas.version;
+            this.writeAtlas(this.atlas.levels());
         }
 
         if (this.selectionDirty || all) {
@@ -593,6 +621,36 @@ export abstract class BaseRenderer {
 
     /** The graph's edge lanes, as of the current upload */
     protected lanes: Uint8Array = new Uint8Array(0);
+
+    /** Pack the first n nodes' shape / border / icon into nodeStyleData */
+    protected packNodeStyles(n: number): void {
+        if (this.nodeStyleData.length < n * 2) this.nodeStyleData = new Uint32Array(Math.max(n * 2, this.gpuNodeCapacity * 2));
+        const data = this.nodeStyleData;
+        const g = this.graph;
+        this.stylesVersion = g.nodeStyleVersion;
+        if (!g.hasNodeStyles) {
+            data.fill(0, 0, n * 2);
+            return;
+        }
+        const colors = g.nodeBorderColorsArray()!;
+        const to8 = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
+        for (let i = 0; i < n; i++) {
+            const image = g.nodeImageOf(i);
+            const icon = image === undefined ? g.nodeIconOf(i) : undefined;
+            const cell = image !== undefined ? this.atlas.image(image)
+                : icon !== undefined ? this.atlas.icon(icon) : null;
+            let word = (g.nodeShapeOf(i) & 7) | (Math.min(g.nodeBorderOf(i), 0x1FFF) << 3);
+            if (cell) {
+                word |= (Math.min(cell.index + 1, 0x3FFF) << 16);
+                if (cell.image) word |= 1 << 30;
+                if (cell.tint) word |= 1 << 31;
+            }
+            data[i * 2] = word >>> 0;
+            const o = i * 4;
+            data[i * 2 + 1] = colors[o + 3] < 0 ? 0
+                : (to8(colors[o]) | (to8(colors[o + 1]) << 8) | (to8(colors[o + 2]) << 16) | (Math.max(1, to8(colors[o + 3])) << 24)) >>> 0;
+        }
+    }
 
     /** Put an edge slot in the curve list (or take it out), with its current data */
     protected placeCurve(i: number, curved: boolean): void {
@@ -700,6 +758,7 @@ export abstract class BaseRenderer {
         // Upload dirty data. Edges follow node positions on the GPU,
         // so moving nodes only uploads node data.
         if (this.graph.dirtyNodes || this.graph.dirtyNodeAttributes || this.selectionDirty ||
+            (this.atlas.used && this.atlas.version !== this.atlasVersion) ||
             this.flagsVisibility !== this.graph.visibilityVersion) {
             this.uploadNodeData();
         }
@@ -727,6 +786,9 @@ export abstract class BaseRenderer {
         // On-screen node radius limits, in device px
         uniforms[17] = this.minNodeSize * this.pixelRatio;
         uniforms[18] = this.maxNodeSize * this.pixelRatio;
+        // Icon atlas rows; device px per CSS px (border widths are CSS px)
+        uniforms[19] = this.atlas.rowCount;
+        uniforms[20] = this.pixelRatio;
 
         // Edge uniforms: same camera/viewport, then edgeOpacity, nodeScale, edgeWidth
         const edgeUniforms = this.edgeUniforms;

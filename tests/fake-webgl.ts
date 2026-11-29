@@ -14,6 +14,8 @@ export const gl = {
     bufferWrites: [] as number[],
     /** texSubImage2D calls: [width, height] */
     textureWrites: [] as [number, number][],
+    /** texImage2D calls: [level, width, height] */
+    textureImages: [] as [number, number, number][],
     /** Shader sources compiled */
     shaders: [] as string[],
     contexts: [] as unknown[],
@@ -25,6 +27,7 @@ export function resetGL(): void {
     gl.textureWrites = [];
     gl.shaders = [];
     gl.contexts = [];
+    gl.textureImages = [];
 }
 
 function fakeContext(): unknown {
@@ -39,6 +42,8 @@ function fakeContext(): unknown {
         TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800, FRAMEBUFFER: 0x8D40, COLOR_BUFFER_BIT: 0x4000,
         BLEND: 0x0BE2, DEPTH_TEST: 0x0B71, CULL_FACE: 0x0B44, TRIANGLES: 4, OUT_OF_MEMORY: 0x0505,
         SRC_ALPHA: 0x0302, ONE_MINUS_SRC_ALPHA: 0x0303, ONE: 1,
+        TEXTURE2: 0x84C2, RGBA8: 0x8058, RGBA: 0x1908, LINEAR: 0x2601, LINEAR_MIPMAP_LINEAR: 0x2703,
+        TEXTURE_MAX_LEVEL: 0x813D, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803, CLAMP_TO_EDGE: 0x812F,
         getParameter: () => 4096,
         createShader: handle, createProgram: handle, createBuffer: handle, createTexture: handle, createVertexArray: handle,
         shaderSource: (_s: unknown, source: string) => { gl.shaders.push(source); },
@@ -52,6 +57,7 @@ function fakeContext(): unknown {
             gl.bufferWrites.push(length * ((data as Uint32Array).BYTES_PER_ELEMENT ?? 1));
         },
         bindTexture: noop, texStorage2D: noop, texParameteri: noop,
+        texImage2D: (_t: number, level: number, _f: number, w: number, h: number) => { gl.textureImages.push([level, w, h]); },
         texSubImage2D: (_t: number, _l: number, _x: number, _y: number, w: number, h: number) => { gl.textureWrites.push([w, h]); },
         bindVertexArray: noop, enableVertexAttribArray: noop, vertexAttribPointer: noop,
         vertexAttribIPointer: noop, vertexAttribDivisor: noop,

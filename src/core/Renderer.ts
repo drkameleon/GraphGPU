@@ -12,6 +12,7 @@ import type { PositionTarget } from '../layout/GPUForceLayout';
 import { NODE_SHADER, EDGE_SHADER } from '../shaders';
 import { CURVE_SEGMENTS } from './EdgeCurves';
 import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits';
+import type { AtlasLevel } from './IconAtlas';
 import { BaseRenderer, NODE_UNIFORM_SIZE, EDGE_UNIFORM_SIZE, EDGE_WORDS, EDGE_BYTES } from './BaseRenderer';
 
 /** Waits between attempts to get a new device after a device loss, ms */
@@ -33,8 +34,12 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     private gpuColors!: GPUBuffer;
     private gpuSizes!: GPUBuffer;
     private gpuSelection!: GPUBuffer;
+    private gpuStyles!: GPUBuffer;
     private nodeUniformBuffer!: GPUBuffer;
     private nodeBindGroup!: GPUBindGroup;
+    private nodeBindGroupLayout!: GPUBindGroupLayout;
+    private atlasTexture: GPUTexture | null = null;
+    private atlasSampler: GPUSampler | null = null;
 
     // GPU Buffers - Edges
     private gpuEdges!: GPUBuffer;           // per edge: src u32, tgt u32, rgba8 color
@@ -291,13 +296,19 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         // --- Node pipeline (instanced quads) ---
         const nodeModule = this.device.createShaderModule({ code: NODE_SHADER });
 
-        const nodeBindGroupLayout = this.device.createBindGroupLayout({
-            entries: [{
-                binding: 0,
-                visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-                buffer: { type: 'uniform' },
-            }],
+        this.nodeBindGroupLayout = this.device.createBindGroupLayout({
+            entries: [
+                {
+                    binding: 0,
+                    visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+                    buffer: { type: 'uniform' },
+                },
+                // The icon atlas
+                { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+                { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+            ],
         });
+        const nodeBindGroupLayout = this.nodeBindGroupLayout;
 
         this.nodePipeline = this.device.createRenderPipeline({
             layout: this.device.createPipelineLayout({
@@ -330,6 +341,12 @@ export class Renderer extends BaseRenderer implements PositionTarget {
                         arrayStride: 4,
                         stepMode: 'instance',
                         attributes: [{ shaderLocation: 3, offset: 0, format: 'uint32' }],
+                    },
+                    {
+                        // style: shape | border | icon, border color
+                        arrayStride: 8,
+                        stepMode: 'instance',
+                        attributes: [{ shaderLocation: 4, offset: 0, format: 'uint32x2' }],
                     },
                 ],
             },
@@ -412,9 +429,27 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         });
 
         // --- Bind groups ---
+        // The icon atlas: a 1×1 placeholder until there are icons
+        this.atlasSampler = this.device.createSampler({
+            magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear',
+        });
+        this.atlasTexture = this.device.createTexture({
+            size: [1, 1], format: 'rgba8unorm',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        this.atlasVersion = -1; // (re)upload it, if there are icons
+        this.createNodeBindGroup();
+    }
+
+    /** (Re)create the node bind group: it references the atlas texture */
+    private createNodeBindGroup(): void {
         this.nodeBindGroup = this.device.createBindGroup({
-            layout: nodeBindGroupLayout,
-            entries: [{ binding: 0, resource: { buffer: this.nodeUniformBuffer } }],
+            layout: this.nodeBindGroupLayout,
+            entries: [
+                { binding: 0, resource: { buffer: this.nodeUniformBuffer } },
+                { binding: 1, resource: this.atlasTexture!.createView() },
+                { binding: 2, resource: this.atlasSampler! },
+            ],
         });
     }
 
@@ -440,6 +475,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.gpuColors?.destroy();
         this.gpuSizes?.destroy();
         this.gpuSelection?.destroy();
+        this.gpuStyles?.destroy();
 
         const what = `node buffers for ${cap} nodes`;
         this.gpuPositions = this.createBuffer({
@@ -457,6 +493,10 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         }, what);
         this.gpuSelection = this.createBuffer({
             size: cap * 4,
+            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        }, what);
+        this.gpuStyles = this.createBuffer({
+            size: cap * 8,
             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
         }, what);
         this.createEdgeBindGroup();
@@ -507,6 +547,33 @@ export class Renderer extends BaseRenderer implements PositionTarget {
 
     protected writeFlags(from: number, to: number): void {
         this.device.queue.writeBuffer(this.gpuSelection, from * 4, this.nodeFlags.buffer, from * 4, (to - from) * 4);
+    }
+
+    protected writeStyles(n: number): void {
+        this.device.queue.writeBuffer(this.gpuStyles, 0, this.nodeStyleData.buffer, 0, n * 8);
+    }
+
+    protected writeAtlas(levels: AtlasLevel[]): void {
+        const [first] = levels;
+        const t = this.atlasTexture;
+        if (!t || t.width !== first.width || t.height !== first.height || t.mipLevelCount !== levels.length) {
+            t?.destroy();
+            this.atlasTexture = this.device.createTexture({
+                size: [first.width, first.height],
+                format: 'rgba8unorm',
+                mipLevelCount: levels.length,
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            this.createNodeBindGroup();
+        }
+        levels.forEach((level, mipLevel) => {
+            this.device.queue.writeTexture(
+                { texture: this.atlasTexture!, mipLevel },
+                level.data,
+                { bytesPerRow: level.width * 4 },
+                [level.width, level.height],
+            );
+        });
     }
 
     protected writeEdges(first: number, count: number): void {
@@ -579,6 +646,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
             pass.setVertexBuffer(1, this.gpuColors);
             pass.setVertexBuffer(2, this.gpuSizes);
             pass.setVertexBuffer(3, this.gpuSelection);
+            pass.setVertexBuffer(4, this.gpuStyles);
             pass.draw(6, nodeCount); // 6 vertices per quad, instanced
         }
 
@@ -629,6 +697,8 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.gpuColors?.destroy();
         this.gpuSizes?.destroy();
         this.gpuSelection?.destroy();
+        this.gpuStyles?.destroy();
+        this.atlasTexture?.destroy();
         this.gpuEdges?.destroy();
         this.gpuCurves?.destroy();
         this.nodeUniformBuffer?.destroy();
