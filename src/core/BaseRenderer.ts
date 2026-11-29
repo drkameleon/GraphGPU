@@ -10,7 +10,7 @@
 // draw.
 // ============================================================
 
-import type { GraphGPUOptions, GraphGPUError, RenderStats, ColorInput, Node, LabelOptions } from '../types';
+import type { GraphGPUOptions, GraphGPUError, RenderStats, ColorInput, Node, LabelOptions, ImageOptions } from '../types';
 import type { Graph } from './Graph';
 import { Camera } from './Camera';
 import { DIM_OPACITY } from '../shaders';
@@ -126,6 +126,9 @@ export abstract class BaseRenderer {
      * then `nodes` nodes, with nodeUniforms / edgeUniforms
      */
     protected abstract draw(nodes: number): void;
+
+    /** The largest canvas side the backend can draw to (device px) */
+    protected abstract maxTargetSize(): number;
 
     // CPU edge staging: [src | lane << 26, tgt, packedColor] per edge slot
     protected edgeData: Uint32Array = new Uint32Array(0);
@@ -842,6 +845,77 @@ export abstract class BaseRenderer {
         const stats = this.frameStats(performance.now() - startedAt);
         this.onFrame?.(stats);
         return stats;
+    }
+
+    /**
+     * The current view as an image: one frame drawn at `scale` × the
+     * canvas resolution (as large as the backend can draw), with the
+     * label overlay on top
+     */
+    toImage(options: ImageOptions = {}): Promise<Blob> {
+        if (!this.initialized || this.destroyed) {
+            return Promise.reject(new Error('GraphGPU: the renderer is not ready'));
+        }
+        const canvas = this.canvas;
+        const rect = canvas.getBoundingClientRect();
+        const cssW = Math.max(1, rect.width), cssH = Math.max(1, rect.height);
+        const scale = options.scale !== undefined && options.scale > 0 ? options.scale : 1;
+        const limit = this.maxTargetSize();
+        const savedRatio = this.pixelRatio;
+        const ratio = Math.min(savedRatio * scale, limit / cssW, limit / cssH);
+        const savedLabels = this.labelsVisible;
+        const resized = ratio !== savedRatio;
+        const style = canvas.style;
+        const styleW = style.width, styleH = style.height;
+
+        let out: HTMLCanvasElement;
+        try {
+            if (resized) {
+                // Pin the CSS size: a canvas without one is as big as its pixels
+                style.width = `${rect.width}px`;
+                style.height = `${rect.height}px`;
+                this.pixelRatio = ratio;
+                this.resizeCanvas();
+            }
+            if (options.labels === false) this.labelsVisible = false;
+            // Drawn now: without preserveDrawingBuffer, the canvas can only
+            // be read back within the task that drew it
+            this.renderFrame(performance.now());
+
+            out = document.createElement('canvas');
+            out.width = canvas.width;
+            out.height = canvas.height;
+            const ctx = out.getContext('2d');
+            if (!ctx) throw new Error('GraphGPU: no 2D context to compose the image');
+            if (options.background !== undefined) {
+                const [r, g, b, a] = parseColor(options.background);
+                ctx.fillStyle = `rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${a})`;
+                ctx.fillRect(0, 0, out.width, out.height);
+            }
+            ctx.drawImage(canvas, 0, 0);
+            if (this.labelsVisible && this.labelCanvas && this.labelCanvas.width > 0) {
+                ctx.drawImage(this.labelCanvas, 0, 0, out.width, out.height);
+            }
+        } catch (err) {
+            return Promise.reject(err);
+        } finally {
+            this.labelsVisible = savedLabels;
+            if (resized) {
+                this.pixelRatio = savedRatio;
+                style.width = styleW;
+                style.height = styleH;
+                this.resizeCanvas();
+            }
+            // Put the view back as it was (the loop may not be running)
+            if (resized || options.labels === false) this.renderFrame(performance.now());
+        }
+        return new Promise((resolve, reject) => {
+            out.toBlob(
+                (blob) => blob ? resolve(blob) : reject(new Error('GraphGPU: the image could not be encoded')),
+                options.type ?? 'image/png',
+                options.quality,
+            );
+        });
     }
 
     /** Start the render loop */

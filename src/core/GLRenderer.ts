@@ -168,6 +168,10 @@ export class GLRenderer extends BaseRenderer {
         this.gl = null;
     }
 
+    protected maxTargetSize(): number {
+        return this.maxTextureSize;
+    }
+
     protected resizeTarget(): void {
         // The default framebuffer follows the canvas size by itself
     }

@@ -6,7 +6,7 @@ import type {
     GraphGPUOptions, NodeId, EdgeId, NodeRef, EdgeRef,
     Node, Edge,
     GraphGPUEventType, GraphGPUEventHandler,
-    CameraState, Palette, LayoutOptions, ColorInput, EdgeDash, EdgeStyle, NodeStyle, LabelOptions,
+    CameraState, Palette, LayoutOptions, ColorInput, EdgeDash, EdgeStyle, NodeStyle, LabelOptions, ImageOptions,
 } from './types';
 import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
@@ -1338,6 +1338,18 @@ export class GraphGPU {
     screenToWorld(x: number, y: number): [number, number] {
         const k = this.canvasScale();
         return this.camera.screenToWorld(x * k, y * k);
+    }
+
+    /**
+     * The current view as an image (a PNG `Blob` by default): the graph
+     * and its labels, drawn once more at `scale` × the canvas resolution
+     *
+     * @example
+     *   const blob = await g.toImage({ scale: 2 });
+     *   link.href = URL.createObjectURL(blob);
+     */
+    toImage(options?: ImageOptions): Promise<Blob> {
+        return this.renderer.toImage(options);
     }
 
     /**
