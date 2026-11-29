@@ -327,8 +327,18 @@ export interface LayoutOptions {
     /** Max iterations before auto-stop */
     maxIterations?: number;
 
-    /** Barnes-Hut theta (for future GPU layout) */
+    /** CPU layout: Barnes-Hut theta (0: exact) */
     barnesHutTheta?: number;
+
+    /**
+     * Where startLayout() (and `type: 'force'`) runs the force layout:
+     * 'gpu' (WebGPU compute, writing straight into the render buffers),
+     * 'cpu' (main thread or a worker, see `useWorker`), or 'auto'
+     * (default): the GPU for graphs of 5000+ nodes when WebGPU is
+     * there, else the CPU. Live-physics (animated) mode, stabilize()
+     * and stepLayout() always use the CPU layout.
+     */
+    engine?: 'auto' | 'cpu' | 'gpu';
 
     /**
      * Run the CPU force layout in a Web Worker (falls back to the main

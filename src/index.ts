@@ -35,6 +35,9 @@ import { hashPoint } from './utils/random';
 /** Default layout transition duration (applyLayout with animate: true), ms */
 const DEFAULT_TRANSITION_MS = 500;
 
+/** layout.engine 'auto': the GPU layout from this many nodes (WebGPU) */
+const AUTO_GPU_NODES = 5000;
+
 /** Default camera transition duration (fitView & co. with animate: true), ms */
 const DEFAULT_CAMERA_MS = 400;
 
@@ -327,7 +330,7 @@ export class GraphGPU {
         if (!this.autoLayoutPending || this.graph.numNodes === 0) return;
         this.autoLayoutPending = false;
         switch (this.options.layout?.type) {
-            case 'force': this.startLayout(); break;
+            case 'force': this.startLayout(); break; // GPU or CPU: layout.engine
             case 'force-gpu':
                 // Too big for the device: say so (nobody awaits this one)
                 this.startGPULayout().catch((err: Error) => this.renderer.report('limit', err.message));
@@ -802,7 +805,8 @@ export class GraphGPU {
     // =========================================================
 
     /**
-     * Start force-directed layout.
+     * Start force-directed layout: on the GPU or the CPU, see
+     * `layout.engine` (default 'auto': the GPU for 5000+ nodes).
      */
     startLayout(opts?: {
         gravitationalConstant?: number;
@@ -827,10 +831,21 @@ export class GraphGPU {
         useWorker?: boolean | 'auto';
         /** Time budget per animation frame, in ms (default: 8) */
         frameBudget?: number;
+        /** GPU or CPU (default: the `layout.engine` option, else 'auto') */
+        engine?: 'auto' | 'cpu' | 'gpu';
     }): void {
         // Replace (not stack) any running layout, keeping animated mode
         this.autoLayoutPending = false;
         const wasAnimated = this.layout?.isAnimated() ?? false;
+        if (!wasAnimated && this.layoutOnGPU(opts)) {
+            const { engine: _engine, ...gpuOpts } = opts ?? {};
+            // Doesn't fit the device: say so, and lay out on the CPU instead
+            this.startGPULayout(gpuOpts).catch((err: Error) => {
+                this.renderer.report('limit', err.message);
+                this.startLayout({ ...opts, engine: 'cpu' });
+            });
+            return;
+        }
         this.stopLayout();
         this.layout?.destroy();
 
@@ -842,6 +857,17 @@ export class GraphGPU {
         } else {
             this.layout.start();
         }
+    }
+
+    /** Whether startLayout() goes to the GPU (see `layout.engine`) */
+    private layoutOnGPU(opts?: { engine?: 'auto' | 'cpu' | 'gpu'; useWorker?: boolean | 'auto'; barnesHutTheta?: number }): boolean {
+        if (!(this.renderer instanceof Renderer) || !this.renderer.getDevice()) return false;
+        const engine = opts?.engine ?? this.options.layout?.engine ?? 'auto';
+        if (engine !== 'auto') return engine === 'gpu';
+        // Asked for CPU-only settings: the CPU layout
+        if (opts?.useWorker !== undefined && opts.useWorker !== 'auto') return false;
+        if (opts?.barnesHutTheta !== undefined) return false;
+        return this.graph.numNodes >= AUTO_GPU_NODES;
     }
 
     /**
