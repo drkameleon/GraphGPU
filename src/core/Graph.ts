@@ -510,7 +510,7 @@ export class Graph {
     /** Get a node view (allocates - use sparingly in hot paths) */
     getNode(id: NodeId): Node | null {
         if (id < 0 || id >= this.nodeCount || this.nodeTags[id] === undefined) return null;
-        return {
+        const node: Node = {
             id: this.nodeHandle(id),
             key: this.nodeKeys[id],
             tag: this.nodeTags[id],
@@ -522,8 +522,9 @@ export class Graph {
             b: this.colors[id * 4 + 2],
             a: this.colors[id * 4 + 3],
             properties: this.nodeProperties[id],
-            ...this.getNodeStyle(id),
         };
+        // (only when styles exist at all: this is a hot path)
+        return this.nodeShapes ? Object.assign(node, this.getNodeStyle(id)) : node;
     }
 
     // --- Node styles ---
@@ -1035,7 +1036,7 @@ export class Graph {
     /** Get an edge view */
     getEdge(id: EdgeId): Edge | null {
         if (id < 0 || id >= this.edgeCount || this.edgeTags[id] === undefined) return null;
-        return {
+        const edge: Edge = {
             id: this.edgeHandle(id),
             key: this.edgeKeys[id],
             tag: this.edgeTags[id],
@@ -1043,8 +1044,9 @@ export class Graph {
             target: this.nodeHandle(this.edgeIndices[id * 2 + 1]),
             weight: this.edgeWeights[id],
             properties: this.edgeProperties[id],
-            ...this.getEdgeStyle(id),
         };
+        // (only when it has a style: most don't, and this is a hot path)
+        return this.edgeStyles && this.edgeStyles[id] !== 0 ? Object.assign(edge, this.getEdgeStyle(id)) : edge;
     }
 
     // --- Edge styles ---
