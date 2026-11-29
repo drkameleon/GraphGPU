@@ -124,7 +124,7 @@ export class Renderer implements PositionTarget {
             this.canvas = options.canvas;
         }
 
-        this.pixelRatio = options.pixelRatio ?? window.devicePixelRatio;
+        this.pixelRatio = options.pixelRatio ?? (window.devicePixelRatio || 1);
         this.nodeScale = options.nodeSize ?? 6;
         this.edgeOpacity = options.edgeOpacity ?? 0.12;
         this.edgeWidth = options.edgeWidth ?? 0;
@@ -172,7 +172,41 @@ export class Renderer implements PositionTarget {
             this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
             this.resizeObserver.observe(this.canvas);
         }
+        if (ok) this.watchPixelRatio();
         return ok;
+    }
+
+    // =========================================================
+    // Pixel ratio
+    // =========================================================
+    // devicePixelRatio changes with browser zoom and when the window
+    // moves to a screen with another scale, while the canvas's CSS
+    // size (all a ResizeObserver sees) stays the same. Unless the
+    // ratio was given explicitly, follow it: a media query for the
+    // current resolution fires once it no longer matches.
+
+    private pixelRatioQuery: MediaQueryList | null = null;
+    private onPixelRatioChange = () => {
+        this.pixelRatioQuery = null;
+        if (this.destroyed) return;
+        this.pixelRatio = window.devicePixelRatio || 1;
+        // (without autoResize, the app calls resize() itself)
+        if (this.options.autoResize !== false) this.resizeCanvas();
+        else this.invalidate();
+        this.watchPixelRatio();
+    };
+
+    private watchPixelRatio(): void {
+        if (this.options.pixelRatio !== undefined || this.destroyed || this.pixelRatioQuery) return;
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+        const query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+        query.addEventListener?.('change', this.onPixelRatioChange, { once: true });
+        this.pixelRatioQuery = query;
+    }
+
+    /** Current pixel ratio (canvas pixels per CSS pixel) */
+    getPixelRatio(): number {
+        return this.pixelRatio;
     }
 
     /**
@@ -1463,6 +1497,8 @@ export class Renderer implements PositionTarget {
         this.destroyed = true;
         this.resizeObserver?.disconnect();
         this.resizeObserver = null;
+        this.pixelRatioQuery?.removeEventListener?.('change', this.onPixelRatioChange);
+        this.pixelRatioQuery = null;
         this.stop();
         if (typeof document !== 'undefined') {
             document.fonts?.removeEventListener?.('loadingdone', this.onFontsLoaded);
