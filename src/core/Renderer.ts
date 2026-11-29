@@ -468,7 +468,7 @@ export class Renderer implements PositionTarget {
     // =========================================================
 
     /** Active nodes whose circle is (at least partly) in view */
-    private countVisibleNodes(): number {
+    countVisibleNodes(): number {
         const [x0, y1] = this.camera.screenToWorld(0, 0);
         const [x1, y0] = this.camera.screenToWorld(this.canvas.width, this.canvas.height);
         const g = this.graph, pos = g.positions, sizes = g.sizes;
@@ -484,7 +484,7 @@ export class Renderer implements PositionTarget {
     }
 
     /** Active edges whose bounding box is (at least partly) in view */
-    private countVisibleEdges(): number {
+    countVisibleEdges(): number {
         const [x0, y1] = this.camera.screenToWorld(0, 0);
         const [x1, y0] = this.camera.screenToWorld(this.canvas.width, this.canvas.height);
         const g = this.graph, pos = g.positions, idx = g.edgeIndices;
@@ -959,13 +959,11 @@ export class Renderer implements PositionTarget {
                     storeOp: 'store' as const,
                 };
 
-        const timing = this.timing;
-        const pass = encoder.beginRenderPass({
-            colorAttachments: [colorAttachment],
-            ...(timing && {
-                timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
-            }),
-        });
+        const passDesc: GPURenderPassDescriptor = { colorAttachments: [colorAttachment] };
+        if (this.timing) {
+            passDesc.timestampWrites = { querySet: this.timing.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 };
+        }
+        const pass = encoder.beginRenderPass(passDesc);
 
         // Draw edges first (behind nodes) - 6 verts per quad, instanced
         const visibleEdges = this.visibleEdges;
@@ -1642,17 +1640,7 @@ export class Renderer implements PositionTarget {
      * nodes/edges, so they're only counted if read (and only once).
      */
     private frameStats(frameTime: number): RenderStats {
-        let nodes = -1, edges = -1;
-        const self = this;
-        return {
-            fps: this.currentFps,
-            frameTime,
-            nodeCount: this.graph.numNodes,
-            edgeCount: this.graph.numEdges,
-            get visibleNodes() { return nodes >= 0 ? nodes : (nodes = self.countVisibleNodes()); },
-            get visibleEdges() { return edges >= 0 ? edges : (edges = self.countVisibleEdges()); },
-            gpuTime: this.gpuTime,
-        };
+        return new FrameStats(this, this.currentFps, frameTime, this.graph.numNodes, this.graph.numEdges, this.gpuTime);
     }
 
     private emptyStats(): RenderStats {
@@ -1667,6 +1655,43 @@ export class Renderer implements PositionTarget {
 // -----------------------------------------------------------
 // Helpers
 // -----------------------------------------------------------
+
+/**
+ * A frame's stats: the in-view counts are counted when first read.
+ * (A class with prototype getters: cheaper per frame than closures.
+ * The renderer is a #private field, so logging or JSON doesn't drag it in.)
+ */
+class FrameStats implements RenderStats {
+    readonly #renderer: Renderer;
+    #nodes = -1;
+    #edges = -1;
+
+    constructor(
+        renderer: Renderer,
+        readonly fps: number,
+        readonly frameTime: number,
+        readonly nodeCount: number,
+        readonly edgeCount: number,
+        readonly gpuTime: number | undefined,
+    ) {
+        this.#renderer = renderer;
+    }
+
+    get visibleNodes(): number {
+        if (this.#nodes < 0) this.#nodes = this.#renderer.countVisibleNodes();
+        return this.#nodes;
+    }
+
+    get visibleEdges(): number {
+        if (this.#edges < 0) this.#edges = this.#renderer.countVisibleEdges();
+        return this.#edges;
+    }
+
+    toJSON(): RenderStats {
+        const { fps, frameTime, nodeCount, edgeCount, visibleNodes, visibleEdges, gpuTime } = this;
+        return { fps, frameTime, nodeCount, edgeCount, visibleNodes, visibleEdges, gpuTime };
+    }
+}
 
 /** Pack an RGB color (0-1) into rgba8unorm with alpha = 255 */
 function packColor(r: number, g: number, b: number, selected: boolean = false): number {
