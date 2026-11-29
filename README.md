@@ -76,6 +76,7 @@ setTimeout(() => g.fitView(), 2000);
 
 - **WebGPU-native rendering** — instanced draw calls, MSAA, SDF circles for nodes, anti-aliased edge quads
 - **Render on demand** — frames are only drawn when something changes: an idle graph costs nothing
+- **GPU culling** — on big graphs, a compute pass keeps just what's on screen (in order, so nothing flickers) and the draws only cover that: zoomed into a corner of a huge graph, the cost follows what you see
 - **Physics** — gravitational repulsion, Hooke spring edges, central gravity, viscous damping
 - **Dual layout engines** — CPU force layout with Barnes-Hut O(n log n) repulsion (optionally in a Web Worker, off the main thread), GPU compute shaders for large graphs (writing straight into the render buffers, no per-frame copies)
 - **Multigraphs** — parallel edges (either direction) curve apart, self-loops loop next to their node; picking and edge labels follow the curves
@@ -108,6 +109,7 @@ new GraphGPU({
     maxNodes?: number,          // initial capacity (grows automatically), default: 4096
     maxEdges?: number,          // initial capacity (grows automatically), default: 8192
     autoResize?: boolean,       // follow canvas size changes, default: true
+    culling?: boolean | 'auto', // WebGPU: draw only what's on screen (default 'auto': from 20k nodes + edges)
     edgeWidth?: number,         // fixed edge width in CSS px (default: scales with node size)
     arrows?: boolean,           // arrowheads at edge targets (directed graphs), default: false
     seed?: number,              // initial positions of nodes added without x/y, default: 1 (same graph →

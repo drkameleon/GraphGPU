@@ -245,6 +245,13 @@ export interface GraphGPUOptions {
      */
     onError?: (error: GraphGPUError) => void;
 
+    /**
+     * WebGPU: skip what's off screen (and edges under half a pixel) with
+     * a compute pass, drawing only what's left: true, false, or 'auto'
+     * (default: from 20 000 nodes + edges)
+     */
+    culling?: boolean | 'auto';
+
     /** Track the canvas size automatically (ResizeObserver). Default: true */
     autoResize?: boolean;
 }

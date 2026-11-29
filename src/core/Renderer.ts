@@ -9,11 +9,20 @@
 // ============================================================
 
 import type { PositionTarget } from '../layout/GPUForceLayout';
-import { NODE_SHADER, EDGE_SHADER } from '../shaders';
+import { NODE_SHADER, EDGE_SHADER, CULL_SHADER } from '../shaders';
 import { CURVE_SEGMENTS } from './EdgeCurves';
 import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits';
 import type { AtlasLevel } from './IconAtlas';
 import { BaseRenderer, NODE_UNIFORM_SIZE, EDGE_UNIFORM_SIZE, EDGE_WORDS, EDGE_BYTES } from './BaseRenderer';
+
+/** Culling ('auto'): from this many nodes + edges */
+const CULL_MIN = 20_000;
+
+/** Culling parameters: camera (3 × vec4), viewport, nodeScale, min / max node px, count, margin, arrows */
+const CULL_PARAMS_SIZE = 80;
+
+/** Draw arguments of the three lists, this far apart (storage binding offset alignment) */
+const INDIRECT_STRIDE = 256;
 
 /** Waits between attempts to get a new device after a device loss, ms */
 const RECOVERY_DELAYS = [0, 250, 1000, 4000];
@@ -48,6 +57,28 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     private edgeBindGroup!: GPUBindGroup;
 
     private gpuCurves: GPUBuffer | null = null;      // the curve list (see BaseRenderer)
+    private curveBindGroup!: GPUBindGroup;
+
+    // Culling: visible lists, their draw arguments, the passes
+    private visibleNodeList: GPUBuffer | null = null;
+    private visibleEdgeList: GPUBuffer | null = null;
+    private visibleCurveList: GPUBuffer | null = null;
+    private indirect: GPUBuffer | null = null;
+    private indirectArgs = new Uint32Array(INDIRECT_STRIDE * 3 / 4);
+    private cullParams: GPUBuffer[] = [];
+    private cullParamData = new Float32Array(CULL_PARAMS_SIZE / 4);
+    private cullPipelines: GPUComputePipeline[] = [];
+    private scanPipeline!: GPUComputePipeline;
+    private scatterPipeline!: GPUComputePipeline;
+    /** Per list: marks (1: visible) and per-workgroup counts → offsets */
+    private cullMarks: (GPUBuffer | null)[] = [null, null, null];
+    private cullGroups: (GPUBuffer | null)[] = [null, null, null];
+    private cullBindGroups: GPUBindGroup[] = [];
+    private cullBindGroupLayout!: GPUBindGroupLayout;
+    /** Some buffer a bind group references was replaced */
+    private bindGroupsDirty = true;
+    /** Cull what's off screen: always, never, or for big graphs */
+    private culling: boolean | 'auto' = this.options.culling ?? 'auto';
 
     // =========================================================
     // Device
@@ -132,6 +163,9 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.forgetGPUState();
         this.msaaTexture = null;
         this.gpuCurves = null;
+        this.visibleCurveList = null;
+        this.cullMarks = [null, null, null];
+        this.cullGroups = [null, null, null];
         this.timing = null;
 
         // A few tries, further and further apart (the GPU process may
@@ -152,20 +186,23 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     /** The device's limits: graphs that don't fit are drawn in part, and reported */
     private limits: DeviceLimits = DEFAULT_LIMITS;
 
-    /** Most node slots the buffers can hold: colors are 16 B per node, positions a storage binding */
+    /** The biggest buffer the shaders can read whole (storage binding) */
+    private maxBinding(): number {
+        return Math.min(this.limits.maxBufferSize, this.limits.maxStorageBufferBindingSize);
+    }
+
+    /** Most node slots the buffers can hold: colors are 16 B per node, each a storage binding */
     protected maxNodeSlots(): number {
-        return Math.min(Math.floor(this.limits.maxBufferSize / 16), Math.floor(this.limits.maxStorageBufferBindingSize / 8));
+        return Math.floor(this.maxBinding() / 16);
     }
 
-    /** Most edge slots the edge buffer can hold (16 B per edge) */
+    /** Most edge slots the edge buffer can hold (16 B per edge, a storage binding) */
     protected maxEdgeSlots(): number {
-        return Math.floor(this.limits.maxBufferSize / EDGE_BYTES);
+        return Math.floor(this.maxBinding() / EDGE_BYTES);
     }
 
-    protected limitDescription(what: 'nodes' | 'edges'): string {
-        return what === 'nodes'
-            ? `maxBufferSize ${formatBytes(this.limits.maxBufferSize)}, maxStorageBufferBindingSize ${formatBytes(this.limits.maxStorageBufferBindingSize)}`
-            : `maxBufferSize ${formatBytes(this.limits.maxBufferSize)}`;
+    protected limitDescription(): string {
+        return `maxBufferSize ${formatBytes(this.limits.maxBufferSize)}, maxStorageBufferBindingSize ${formatBytes(this.limits.maxStorageBufferBindingSize)}`;
     }
 
     private reportGPUError(error: GPUError, context?: string): void {
@@ -306,6 +343,11 @@ export class Renderer extends BaseRenderer implements PositionTarget {
                 // The icon atlas
                 { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
                 { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+                // Node data, pulled by id: positions, colors, sizes, flags,
+                // styles, and the culling pass's visible ids
+                ...[3, 4, 5, 6, 7, 8].map((binding) => ({
+                    binding, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' as const },
+                })),
             ],
         });
         const nodeBindGroupLayout = this.nodeBindGroupLayout;
@@ -317,38 +359,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
             vertex: {
                 module: nodeModule,
                 entryPoint: 'vs_node',
-                buffers: [
-                    {
-                        // positions: vec2f per instance
-                        arrayStride: 8,
-                        stepMode: 'instance',
-                        attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }],
-                    },
-                    {
-                        // colors: vec4f per instance
-                        arrayStride: 16,
-                        stepMode: 'instance',
-                        attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x4' }],
-                    },
-                    {
-                        // sizes: f32 per instance
-                        arrayStride: 4,
-                        stepMode: 'instance',
-                        attributes: [{ shaderLocation: 2, offset: 0, format: 'float32' }],
-                    },
-                    {
-                        // flags: u32 per instance (selected, hidden)
-                        arrayStride: 4,
-                        stepMode: 'instance',
-                        attributes: [{ shaderLocation: 3, offset: 0, format: 'uint32' }],
-                    },
-                    {
-                        // style: shape | border | icon, border color
-                        arrayStride: 8,
-                        stepMode: 'instance',
-                        attributes: [{ shaderLocation: 4, offset: 0, format: 'uint32x2' }],
-                    },
-                ],
+                buffers: [],   // everything is pulled from storage by id
             },
             fragment: {
                 module: nodeModule,
@@ -381,6 +392,10 @@ export class Renderer extends BaseRenderer implements PositionTarget {
                     visibility: GPUShaderStage.VERTEX,
                     buffer: { type: 'read-only-storage' },
                 },
+                // The instances (straight edges, or the curve list) and the
+                // culling pass's visible ones
+                { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+                { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
             ],
         });
 
@@ -394,17 +409,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
             vertex: {
                 module: edgeModule,
                 entryPoint,
-                buffers: [{
-                    // Per-instance: endpoints (2 × u32, lane in the source's top bits)
-                    // + color (rgba8, a = 0 → hidden)
-                    arrayStride: EDGE_BYTES,
-                    stepMode: 'instance',
-                    attributes: [
-                        { shaderLocation: 0, offset: 0, format: 'uint32x2' },   // src | lane, tgt
-                        { shaderLocation: 1, offset: 8, format: 'unorm8x4' },   // color
-                        { shaderLocation: 2, offset: 12, format: 'uint32' },    // style
-                    ],
-                }],
+                buffers: [],   // instances are pulled from storage
             },
             fragment: {
                 module: edgeModule,
@@ -438,31 +443,109 @@ export class Renderer extends BaseRenderer implements PositionTarget {
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
         });
         this.atlasVersion = -1; // (re)upload it, if there are icons
-        this.createNodeBindGroup();
+
+        // --- Culling (compute) ---
+        const cullModule = this.device.createShaderModule({ code: CULL_SHADER });
+        this.cullBindGroupLayout = this.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+                { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+                { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+                { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+                { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+                { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+                { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+                { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+                { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+            ],
+        });
+        const cullLayout = this.device.createPipelineLayout({ bindGroupLayouts: [this.cullBindGroupLayout] });
+        const cullPipeline = (entryPoint: string) => this.device.createComputePipeline({
+            layout: cullLayout, compute: { module: cullModule, entryPoint },
+        });
+        this.cullPipelines = [cullPipeline('cs_mark_nodes'), cullPipeline('cs_mark_edges'), cullPipeline('cs_mark_curves')];
+        this.scanPipeline = cullPipeline('cs_scan');
+        this.scatterPipeline = cullPipeline('cs_scatter');
+        this.cullParams = [0, 1, 2].map(() => this.device.createBuffer({
+            size: CULL_PARAMS_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        }));
+        // Draw arguments of the three lists, 256 bytes apart (storage offset alignment)
+        this.indirect = this.device.createBuffer({
+            size: INDIRECT_STRIDE * 3,
+            usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+        });
+        // Stand-ins until there are curves
+        this.gpuCurves ??= this.storage(EDGE_BYTES, 'the curve list');
+        this.visibleCurveList ??= this.storage(4, 'the visible curve list');
+        if (!this.cullMarks[2]) this.cullLists(2, 1, 'the culling lists');
+        this.bindGroupsDirty = true;
     }
 
-    /** (Re)create the node bind group: it references the atlas texture */
-    private createNodeBindGroup(): void {
+    /** Culling scratch for a list of `cap` entries: marks, and a count per workgroup of 64 */
+    private cullLists(k: number, cap: number, what: string): void {
+        this.cullMarks[k]?.destroy();
+        this.cullGroups[k]?.destroy();
+        this.cullMarks[k] = this.storage(cap * 4, what);
+        this.cullGroups[k] = this.storage(Math.ceil(cap / 64) * 4, what);
+    }
+
+    /** A buffer the shaders read (and the culling pass writes); copyable, for inspection */
+    private storage(size: number, what: string): GPUBuffer {
+        return this.createBuffer({
+            size: Math.max(16, size),
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+        }, what);
+    }
+
+    /** (Re)create the bind groups: after any buffer they reference was replaced */
+    private createBindGroups(): void {
+        this.bindGroupsDirty = false;
+        const buffer = (b: GPUBuffer) => ({ buffer: b });
         this.nodeBindGroup = this.device.createBindGroup({
             layout: this.nodeBindGroupLayout,
             entries: [
-                { binding: 0, resource: { buffer: this.nodeUniformBuffer } },
+                { binding: 0, resource: buffer(this.nodeUniformBuffer) },
                 { binding: 1, resource: this.atlasTexture!.createView() },
                 { binding: 2, resource: this.atlasSampler! },
+                { binding: 3, resource: buffer(this.gpuPositions) },
+                { binding: 4, resource: buffer(this.gpuColors) },
+                { binding: 5, resource: buffer(this.gpuSizes) },
+                { binding: 6, resource: buffer(this.gpuSelection) },
+                { binding: 7, resource: buffer(this.gpuStyles) },
+                { binding: 8, resource: buffer(this.visibleNodeList!) },
             ],
         });
-    }
-
-    /** (Re)create the edge bind group: it references the positions buffer */
-    private createEdgeBindGroup(): void {
-        this.edgeBindGroup = this.device.createBindGroup({
+        const edges = (instances: GPUBuffer, visible: GPUBuffer) => this.device.createBindGroup({
             layout: this.edgeBindGroupLayout,
             entries: [
-                { binding: 0, resource: { buffer: this.edgeUniformBuffer } },
-                { binding: 1, resource: { buffer: this.gpuPositions } },
-                { binding: 2, resource: { buffer: this.gpuSizes } },
+                { binding: 0, resource: buffer(this.edgeUniformBuffer) },
+                { binding: 1, resource: buffer(this.gpuPositions) },
+                { binding: 2, resource: buffer(this.gpuSizes) },
+                { binding: 3, resource: buffer(instances) },
+                { binding: 4, resource: buffer(visible) },
             ],
         });
+        this.edgeBindGroup = edges(this.gpuEdges, this.visibleEdgeList!);
+        this.curveBindGroup = edges(this.gpuCurves!, this.visibleCurveList!);
+        const cull = (k: number, items: GPUBuffer, visible: GPUBuffer) => this.device.createBindGroup({
+            layout: this.cullBindGroupLayout,
+            entries: [
+                { binding: 0, resource: buffer(this.cullParams[k]) },
+                { binding: 1, resource: buffer(this.gpuPositions) },
+                { binding: 2, resource: buffer(this.gpuSizes) },
+                { binding: 3, resource: buffer(this.gpuSelection) },
+                { binding: 4, resource: buffer(items) },
+                { binding: 5, resource: buffer(visible) },
+                { binding: 6, resource: { buffer: this.indirect!, offset: k * INDIRECT_STRIDE, size: 16 } },
+                { binding: 7, resource: buffer(this.cullMarks[k]!) },
+                { binding: 8, resource: buffer(this.cullGroups[k]!) },
+            ],
+        });
+        this.cullBindGroups = [
+            cull(0, this.gpuEdges, this.visibleNodeList!),   // (items unused)
+            cull(1, this.gpuEdges, this.visibleEdgeList!),
+            cull(2, this.gpuCurves!, this.visibleCurveList!),
+        ];
     }
 
     // =========================================================
@@ -485,7 +568,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         }, what);
         this.gpuColors = this.createBuffer({
             size: cap * 4 * 4,
-            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         }, what);
         this.gpuSizes = this.createBuffer({
             size: cap * 4,
@@ -493,13 +576,16 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         }, what);
         this.gpuSelection = this.createBuffer({
             size: cap * 4,
-            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         }, what);
         this.gpuStyles = this.createBuffer({
             size: cap * 8,
-            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         }, what);
-        this.createEdgeBindGroup();
+        this.visibleNodeList?.destroy();
+        this.visibleNodeList = this.storage(cap * 4, what);
+        this.cullLists(0, cap, what);
+        this.bindGroupsDirty = true;
 
         if (oldPositions) {
             // While the GPU layout owns positions, the GPU copy is the
@@ -515,18 +601,20 @@ export class Renderer extends BaseRenderer implements PositionTarget {
 
     protected allocEdgeBuffer(cap: number): void {
         this.gpuEdges?.destroy();
-        this.gpuEdges = this.createBuffer({
-            size: cap * EDGE_BYTES, // src, tgt, packed color, style
-            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        }, `the edge buffer for ${cap} edges`);
+        this.gpuEdges = this.storage(cap * EDGE_BYTES, `the edge buffer for ${cap} edges`); // src | lane, tgt, color, style
+        this.visibleEdgeList?.destroy();
+        this.visibleEdgeList = this.storage(cap * 4, `the visible edge list for ${cap} edges`);
+        this.cullLists(1, cap, `the culling lists for ${cap} edges`);
+        this.bindGroupsDirty = true;
     }
 
     protected allocCurveBuffer(cap: number): void {
         this.gpuCurves?.destroy();
-        this.gpuCurves = this.createBuffer({
-            size: cap * EDGE_BYTES,
-            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        }, `the curved-edge buffer for ${cap} edges`);
+        this.gpuCurves = this.storage(cap * EDGE_BYTES, `the curved-edge buffer for ${cap} edges`);
+        this.visibleCurveList?.destroy();
+        this.visibleCurveList = this.storage(cap * 4, `the visible curve list for ${cap} edges`);
+        this.cullLists(2, cap, `the culling lists for ${cap} curves`);
+        this.bindGroupsDirty = true;
     }
 
     protected writePositions(n: number): void {
@@ -564,7 +652,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
                 mipLevelCount: levels.length,
                 usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
             });
-            this.createNodeBindGroup();
+            this.bindGroupsDirty = true;
         }
         levels.forEach((level, mipLevel) => {
             this.device.queue.writeTexture(
@@ -597,10 +685,17 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     // =========================================================
 
     protected draw(nodeCount: number): void {
+        if (this.bindGroupsDirty) this.createBindGroups();
+        const arrow = this.arrows ? 3 : 0;
+        const culled = this.culling === true ||
+            (this.culling === 'auto' && nodeCount + this.drawnEdges + this.curveCount >= CULL_MIN);
+        this.nodeUniforms[21] = culled ? 1 : 0;
+        this.edgeUniforms[22] = culled ? 1 : 0;
         this.device.queue.writeBuffer(this.nodeUniformBuffer, 0, this.nodeUniforms);
         this.device.queue.writeBuffer(this.edgeUniformBuffer, 0, this.edgeUniforms);
 
         const encoder = this.device.createCommandEncoder();
+        if (culled) this.cull(encoder, nodeCount, arrow);
 
         const colorAttachment: GPURenderPassColorAttachment = this.antialias
             ? {
@@ -623,18 +718,18 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         }
         const pass = encoder.beginRenderPass(passDesc);
 
-        // Draw edges first (behind nodes) - 6 verts per quad, instanced
+        // Draw edges first (behind nodes) - 6 verts per quad (+ 3 for an
+        // arrowhead), instanced; culled: as many as the pass kept
         if (this.visibleEdges > 0) {
             pass.setPipeline(this.edgePipeline);
             pass.setBindGroup(0, this.edgeBindGroup);
-            pass.setVertexBuffer(0, this.gpuEdges);
-            // A quad per edge, + a triangle for its arrowhead
-            const arrow = this.arrows ? 3 : 0;
-            pass.draw(6 + arrow, this.drawnEdges);
+            if (culled) pass.drawIndirect(this.indirect!, INDIRECT_STRIDE);
+            else pass.draw(6 + arrow, this.drawnEdges);
             if (this.curveCount > 0) {
                 pass.setPipeline(this.curvePipeline);
-                pass.setVertexBuffer(0, this.gpuCurves!);
-                pass.draw(6 * CURVE_SEGMENTS + arrow, this.curveCount);
+                pass.setBindGroup(0, this.curveBindGroup);
+                if (culled) pass.drawIndirect(this.indirect!, INDIRECT_STRIDE * 2);
+                else pass.draw(6 * CURVE_SEGMENTS + arrow, this.curveCount);
             }
         }
 
@@ -642,18 +737,60 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         if (nodeCount > 0) {
             pass.setPipeline(this.nodePipeline);
             pass.setBindGroup(0, this.nodeBindGroup);
-            pass.setVertexBuffer(0, this.gpuPositions);
-            pass.setVertexBuffer(1, this.gpuColors);
-            pass.setVertexBuffer(2, this.gpuSizes);
-            pass.setVertexBuffer(3, this.gpuSelection);
-            pass.setVertexBuffer(4, this.gpuStyles);
-            pass.draw(6, nodeCount); // 6 vertices per quad, instanced
+            if (culled) pass.drawIndirect(this.indirect!, 0);
+            else pass.draw(6, nodeCount); // 6 vertices per quad, instanced
         }
 
         pass.end();
         const timed = this.resolveTiming(encoder);
         this.device.queue.submit([encoder.finish()]);
         if (timed) this.readTiming();
+    }
+
+    // =========================================================
+    // Culling
+    // =========================================================
+
+    /**
+     * Before the render pass: reset the draw arguments, and let the
+     * three culling passes fill the visible lists and instance counts
+     */
+    private cull(encoder: GPUCommandEncoder, nodeCount: number, arrow: number): void {
+        const args = this.indirectArgs;
+        args.fill(0);
+        args[0] = 6;
+        args[INDIRECT_STRIDE / 4] = 6 + arrow;
+        args[INDIRECT_STRIDE / 2] = 6 * CURVE_SEGMENTS + arrow;
+        this.device.queue.writeBuffer(this.indirect!, 0, args);
+
+        // Room for line widths, arrowheads, halos: generous
+        const m = this.edgeUniforms;
+        const widest = Math.max(m[16], this.graph.maxEdgeWidth * this.pixelRatio, 4) * 2 + 1;
+        const margin = widest + (this.arrows ? 6 + widest * 2 : 0) + 4;
+        const counts = [nodeCount, this.drawnEdges, this.curveCount];
+        const params = this.cullParamData;
+        params.set(this.nodeUniforms.subarray(0, 14), 0);    // camera, viewport
+        params[14] = this.nodeScale;
+        params[15] = this.nodeUniforms[17];                   // min / max node px
+        params[16] = this.nodeUniforms[18];
+        params[18] = margin;
+        params[19] = this.arrows ? 1 : 0;
+        const pass = encoder.beginComputePass();
+        for (let k = 0; k < 3; k++) {
+            if (counts[k] === 0) continue;
+            new Uint32Array(params.buffer)[17] = counts[k];
+            this.device.queue.writeBuffer(this.cullParams[k], 0, params);
+            const groups = Math.ceil(counts[k] / 64);
+            pass.setBindGroup(0, this.cullBindGroups[k]);
+            // Mark & count per workgroup, scan the counts, scatter: in id order
+            pass.setPipeline(this.cullPipelines[k]);
+            pass.dispatchWorkgroups(groups);
+            pass.setPipeline(this.scanPipeline);
+            pass.dispatchWorkgroups(1);
+            pass.setPipeline(this.scatterPipeline);
+            pass.dispatchWorkgroups(groups);
+        }
+        pass.end();
     }
 
     // =========================================================
@@ -701,6 +838,12 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.atlasTexture?.destroy();
         this.gpuEdges?.destroy();
         this.gpuCurves?.destroy();
+        this.visibleNodeList?.destroy();
+        this.visibleEdgeList?.destroy();
+        this.visibleCurveList?.destroy();
+        this.indirect?.destroy();
+        for (const b of this.cullParams) b.destroy();
+        for (const b of [...this.cullMarks, ...this.cullGroups]) b?.destroy();
         this.nodeUniformBuffer?.destroy();
         this.edgeUniformBuffer?.destroy();
         this.msaaTexture?.destroy();
