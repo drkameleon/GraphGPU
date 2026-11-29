@@ -35,6 +35,8 @@ interface DragState {
     isPan: boolean;
     isBox: boolean;   // box selection (interaction.lasso + shift-drag)
     moved: boolean;
+    /** Dragging a node of a multi-selection moves all of it: the others */
+    group: NodeId[];
 }
 
 /** Movement (in canvas pixels) before a press counts as a drag */
@@ -72,6 +74,7 @@ export class InteractionController {
         isPan: false,
         isBox: false,
         moved: false,
+        group: [],
     };
 
     /** Box selection rectangle (a DOM overlay while dragging) */
@@ -276,6 +279,12 @@ export class InteractionController {
     forget(nodes: Iterable<NodeId>, edges: Iterable<EdgeId>): void {
         for (const id of nodes) {
             if (this.drag.active && this.drag.nodeId === id) this.cancelDrag();
+            // Dragged along with the selection: not anymore (its slot may get reused)
+            const k = this.drag.group.indexOf(id);
+            if (k >= 0) {
+                this.drag.group.splice(k, 1);
+                this.pinTarget?.unpin(id);
+            }
             if (this.hoveredNode === id) this.updateHover(null);
             if (this.selectedNodes.delete(id)) this.emit('node:deselect', this.graph.getNode(id));
         }
@@ -540,8 +549,13 @@ export class InteractionController {
         if (hitNode !== null) {
             this.drag.nodeId = hitNode;
             this.drag.isPan = false;
-            // Pin the dragged node so physics doesn't fight the cursor
+            // Grabbing a node of a multi-selection drags all of it
+            this.drag.group = this.selectedNodes.size > 1 && this.selectedNodes.has(hitNode)
+                ? [...this.selectedNodes].filter((id) => id !== hitNode && this.graph.isNodeVisible(id))
+                : [];
+            // Pin the dragged node(s) so physics doesn't fight the cursor
             this.pinTarget?.pin(hitNode);
+            for (const id of this.drag.group) this.pinTarget?.pin(id);
             // Don't change cursor yet - keep pointer until movement starts
         } else if (this.opts.lasso && this.opts.selection && e.shiftKey) {
             this.drag.nodeId = null;
@@ -693,9 +707,15 @@ export class InteractionController {
             const [wx1, wy1] = this.camera.screenToWorld(this.drag.lastX, this.drag.lastY);
             const [wx2, wy2] = this.camera.screenToWorld(sx, sy);
             const id = this.drag.nodeId;
-            const newX = this.graph.positions[id * 2] + (wx2 - wx1);
-            const newY = this.graph.positions[id * 2 + 1] + (wy2 - wy1);
-            this.graph.setNodePosition(id, newX, newY);
+            const pos = this.graph.positions;
+            const dx = wx2 - wx1, dy = wy2 - wy1;
+            this.graph.setNodePosition(id, pos[id * 2] + dx, pos[id * 2 + 1] + dy);
+            // The rest of the selection keeps its arrangement
+            for (const other of this.drag.group) {
+                if (this.graph.isNodeActive(other)) {
+                    this.graph.setNodePosition(other, pos[other * 2] + dx, pos[other * 2 + 1] + dy);
+                }
+            }
 
             this.emit('node:drag', this.graph.getNode(id));
         }
@@ -858,8 +878,9 @@ export class InteractionController {
     }
 
     private unpinDragged(): void {
-        // Unpin the node so it rejoins physics
+        // Unpin the node(s) so they rejoin physics
         if (this.drag.nodeId !== null) this.pinTarget?.unpin(this.drag.nodeId);
+        for (const id of this.drag.group) this.pinTarget?.unpin(id);
     }
 
     private resetDrag(): void {
@@ -868,6 +889,7 @@ export class InteractionController {
         this.drag.active = false;
         this.drag.pointerId = -1;
         this.drag.nodeId = null;
+        this.drag.group = [];
         this.canvas.style.cursor = this.hoveredNode !== null ? 'pointer' : 'grab';
     }
 

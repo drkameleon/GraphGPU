@@ -222,6 +222,8 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 | `on(event, handler)` | Listen for events |
 | `off(event, handler)` | Remove listener |
 
+Dragging a node of a multi-selection drags the whole selection, keeping its arrangement (all of it pinned while dragging, so running layouts don't pull it apart; nodes pinned with `pinNode()` stay pinned).
+
 #### Events
 
 `node:click` · `node:select` · `node:deselect` · `node:hover` · `node:hoverout` · `node:drag` · `node:dragstart` · `node:dragend` · `node:dblclick` · `node:contextmenu` · `edge:click` · `edge:dblclick` · `edge:contextmenu` · `edge:select` · `edge:deselect` · `edge:hover` · `edge:hoverout` · `canvas:click` · `canvas:dblclick` · `canvas:contextmenu` · `canvas:pan` · `canvas:zoom`
