@@ -991,3 +991,45 @@ describe('GraphGPU: visibility', () => {
         expect(controls.hitTest(sx, sy)).toBeNull();
     });
 });
+
+describe('GraphGPU: highlightNeighbors', () => {
+    function withHighlight() {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        const h = new GraphGPU({ canvas: c, interaction: { highlightNeighbors: true } });
+        for (let i = 0; i < 6; i++) h.put('n', { name: `n${i}` });
+        for (let i = 1; i < 6; i++) h.link(i - 1, 'e', i);
+        const r = (h as unknown as { renderer: { highlightedNodes: Set<number>; highlightedEdges: Set<number> } }).renderer;
+        const controls = (h as unknown as { controls: { emit(type: string, target: unknown): void } }).controls;
+        return { h, c, r, controls };
+    }
+
+    it('highlights the hovered neighborhood, then the selected one', () => {
+        const { h, c, r, controls } = withHighlight();
+        controls.emit('node:hover', h.what(2));
+        expect([...r.highlightedNodes].sort()).toEqual([1, 2, 3]);
+        expect([...r.highlightedEdges].sort()).toEqual([1, 2]);
+        controls.emit('node:hoverout', h.what(2));
+        expect(r.highlightedNodes.size).toBe(0);
+
+        h.selectNodes([5]);
+        expect([...r.highlightedNodes].sort()).toEqual([4, 5]);
+        controls.emit('node:hover', h.what(0));
+        expect([...r.highlightedNodes].sort()).toEqual([0, 1]);
+        controls.emit('node:hoverout', h.what(0));
+        expect([...r.highlightedNodes].sort()).toEqual([4, 5]); // back to the selection's
+        h.clearSelection();
+        expect(r.highlightedNodes.size).toBe(0);
+        c.remove();
+    });
+
+    it("leaves an app's own highlight alone until cleared", () => {
+        const { h, c, r, controls } = withHighlight();
+        h.highlight([0]);
+        controls.emit('node:hover', h.what(3));
+        expect([...r.highlightedNodes]).toEqual([0]);
+        h.clearHighlight();
+        expect([...r.highlightedNodes].sort()).toEqual([2, 3, 4]); // hover takes over again
+        c.remove();
+    });
+});

@@ -5,7 +5,10 @@
 import { MIN_MASS, OVERLAP_STIFFNESS } from '../layout/options';
 import { CURVES_WGSL } from '../core/EdgeCurves';
 
-/** Node vertex + fragment shader (instanced quads with SDF circles + selection halo) */
+/** Opacity of what isn't highlighted, while something is (× its own) */
+export const DIM_OPACITY = 0.15;
+
+/** Node vertex + fragment shader (instanced quads with SDF circles + selection/hover halo) */
 export const NODE_SHADER = /* wgsl */ `
 
 struct Camera {
@@ -19,6 +22,10 @@ struct FrameUniforms {
   viewport: vec2f,
   time: f32,
   nodeScale: f32,
+  dim: f32,          // 1: something is highlighted, dim the rest
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -26,12 +33,16 @@ struct FrameUniforms {
 // Per-node flags (see Renderer)
 const NODE_SELECTED: u32 = 1u;
 const NODE_HIDDEN: u32 = 2u;
+const NODE_HOVERED: u32 = 4u;
+const NODE_HIGHLIGHTED: u32 = 8u;
+
+const DIM_OPACITY: f32 = ${DIM_OPACITY};
 
 struct VSOut {
   @builtin(position) position: vec4f,
   @location(0) color: vec4f,
   @location(1) uv: vec2f,
-  @location(2) selection: f32,
+  @location(2) ring: f32,       // halo strength: selected, hovered (subtler), or none
 };
 
 var<private> QUAD: array<vec2f, 6> = array<vec2f, 6>(
@@ -57,7 +68,7 @@ fn vs_node(
   @location(0) center: vec2f,
   @location(1) color: vec4f,
   @location(2) size: f32,
-  @location(3) flags: u32,      // NODE_SELECTED | NODE_HIDDEN
+  @location(3) flags: u32,      // NODE_SELECTED | NODE_HIDDEN | NODE_HOVERED | NODE_HIGHLIGHTED
 ) -> VSOut {
   var out: VSOut;
   if ((flags & NODE_HIDDEN) != 0u) {
@@ -65,18 +76,19 @@ fn vs_node(
     out.position = vec4f(2.0, 2.0, 2.0, 1.0);
     out.color = color;
     out.uv = vec2f(0.0);
-    out.selection = 0.0;
+    out.ring = 0.0;
     return out;
   }
-  let selection = f32(flags & NODE_SELECTED);
+  let selected = (flags & NODE_SELECTED) != 0u;
+  let hovered = (flags & NODE_HOVERED) != 0u;
   let q = QUAD[vi];
   let cameraZoom = getCameraZoom();
 
   // World-space sizing
   let worldSize = size * frame.nodeScale * 0.01;
 
-  // Halo expansion when selected (thin outline)
-  let haloExpand = selection * 0.15;
+  // Halo expansion when selected or hovered (thin outline)
+  let haloExpand = select(0.0, 0.15, selected || hovered);
   let finalWorldSize = worldSize * (1.0 + haloExpand);
 
   let projected = applyCamera(center);
@@ -88,8 +100,12 @@ fn vs_node(
 
   out.position = vec4f(pos, 0.0, 1.0);
   out.color = color;
+  // Not highlighted while something is: faded
+  if (frame.dim > 0.5 && (flags & NODE_HIGHLIGHTED) == 0u) {
+    out.color.a = color.a * DIM_OPACITY;
+  }
   out.uv = q;
-  out.selection = selection;
+  out.ring = select(select(0.0, 0.6, hovered), 0.95, selected);
   return out;
 }
 
@@ -110,8 +126,8 @@ fn fs_node(in: VSOut) -> @location(0) vec4f {
   let borderMask = smoothstep(borderStart - aa, borderStart, dist);
   finalColor = mix(finalColor, baseColor * 0.6, borderMask * 0.4);
 
-  // Selection: ring outline using node's own color, shifted for contrast
-  if (in.selection > 0.5) {
+  // Selection / hover: ring outline using node's own color, shifted for contrast
+  if (in.ring > 0.0) {
     let innerR = 1.0 / (1.0 + 0.15);  // matches haloExpand
     let ring = smoothstep(innerR - aa * 1.5, innerR, dist) * smoothstep(1.0, 1.0 - aa * 3.0, dist);
     // Use node's own color: lighter version for dark nodes, darker for bright nodes
@@ -121,7 +137,7 @@ fn fs_node(in: VSOut) -> @location(0) vec4f {
     // Darken: multiply down but keep saturation
     let darker = baseColor * 0.35;
     var haloColor = select(lighter, darker, lum > 0.5);
-    finalColor = mix(finalColor, haloColor, ring * 0.95);
+    finalColor = mix(finalColor, haloColor, ring * in.ring);
   }
 
   // Straight (non-premultiplied) alpha: the blend multiplies by alpha,
@@ -162,7 +178,7 @@ struct FrameUniforms {
   nodeScale: f32,
   edgeWidth: f32,   // fixed width in device pixels, 0 = scale with nodes
   arrows: f32,      // 1 = arrowheads at the target end
-  _pad2: f32,
+  dim: f32,         // 1: something is highlighted, dim the rest
   _pad3: f32,
 };
 
@@ -173,6 +189,24 @@ struct FrameUniforms {
 ${CURVES_WGSL}
 
 const ID_MASK: u32 = 0x3FFFFFFu;
+
+// The color's alpha byte: 0 = not drawn, else EDGE_LIVE | flags
+const EDGE_SELECTED: u32 = 1u;
+const EDGE_HIGHLIGHTED: u32 = 2u;
+const DIM_OPACITY: f32 = ${DIM_OPACITY};
+
+fn edgeFlags(color: vec4f) -> u32 { return u32(round(color.a * 255.0)); }
+fn edgeSelected(color: vec4f) -> bool { return (edgeFlags(color) & EDGE_SELECTED) != 0u; }
+
+/** Selected: opaque; while something is highlighted: highlighted ones stand out, the rest fade */
+fn edgeAlpha(color: vec4f) -> f32 {
+  let flags = edgeFlags(color);
+  if ((flags & EDGE_SELECTED) != 0u) { return 1.0; }
+  if (frame.dim > 0.5) {
+    return select(frame.edgeOpacity * DIM_OPACITY, max(frame.edgeOpacity, 0.5), (flags & EDGE_HIGHLIGHTED) != 0u);
+  }
+  return frame.edgeOpacity;
+}
 
 struct VSOut {
   @builtin(position) position: vec4f,
@@ -237,9 +271,7 @@ fn lineVertex(p: vec2f, dir: vec2f, s: f32, color: vec4f) -> VSOut {
   let fwd = screenDir / len;
   let ndcPerp = vec2f(-fwd.y / aspect, fwd.x);
 
-  // Alpha 128 marks a selected edge (255 = normal)
-  let selected = color.a < 0.9;
-  let halfWidth = halfWidthPx(selected);
+  let halfWidth = halfWidthPx(edgeSelected(color));
   // A perpendicular offset of 1 (in these units) spans viewport.y / 2
   // pixels. Grow the quad by 1px so the antialiasing ramp fits outside.
   let pxPerUnit = frame.viewport.y * 0.5;
@@ -247,7 +279,7 @@ fn lineVertex(p: vec2f, dir: vec2f, s: f32, color: vec4f) -> VSOut {
 
   var out: VSOut;
   out.position = vec4f(p + ndcPerp * s * (quadHalf / pxPerUnit), 0.0, 1.0);
-  out.alpha = select(frame.edgeOpacity, 1.0, selected);
+  out.alpha = edgeAlpha(color);
   out.vEdge = s * quadHalf;
   out.color = color.rgb;
   out.halfWidth = halfWidth;
@@ -269,8 +301,7 @@ fn fromSquare(p: vec2f) -> vec2f { return vec2f(p.x * frame.viewport.y / frame.v
 
 /** Corner (0: tip, 1, 2: base) of an arrowhead from base to tip, in clip space */
 fn arrowVertex(base: vec2f, tip: vec2f, corner: u32, color: vec4f) -> VSOut {
-  let selected = color.a < 0.9;
-  let halfWidth = halfWidthPx(selected);
+  let halfWidth = halfWidthPx(edgeSelected(color));
   let pxPerUnit = frame.viewport.y * 0.5;
   let sb = toSquare(base);
   let st = toSquare(tip);
@@ -286,7 +317,7 @@ fn arrowVertex(base: vec2f, tip: vec2f, corner: u32, color: vec4f) -> VSOut {
   if (corner == 2u) { p = sb - perp; }
   var out: VSOut;
   out.position = vec4f(fromSquare(p), 0.0, 1.0);
-  out.alpha = select(frame.edgeOpacity, 1.0, selected);
+  out.alpha = edgeAlpha(color);
   // Solid inside (the edges of the triangle are antialiased by MSAA)
   out.vEdge = 0.0;
   out.color = color.rgb;
@@ -329,7 +360,7 @@ fn vs_edge(
   let fwd = (st - ss) / len;
   // Node radius: world size × zoom (square units are clip y units)
   let targetR = sizes[ends.y] * frame.nodeScale * 0.01 * frame.camera.col1.y;
-  let arrowLen = arrowLengthPx(halfWidthPx(packedColor.a < 0.9)) / (frame.viewport.y * 0.5);
+  let arrowLen = arrowLengthPx(halfWidthPx(edgeSelected(packedColor))) / (frame.viewport.y * 0.5);
   let tip = st - fwd * targetR;
   let base = tip - fwd * arrowLen;
   if (vi >= 6u) {
@@ -362,7 +393,7 @@ fn vs_curve(
     let speed = max(length(curveAt(src, tgt, lane, 1.0).dir), 1e-9);
     let zoom = frame.camera.col1.y;
     let baseWidth = frame.nodeScale * 0.01;
-    let arrowLen = arrowLengthPx(halfWidthPx(packedColor.a < 0.9)) / (frame.viewport.y * 0.5) / zoom;
+    let arrowLen = arrowLengthPx(halfWidthPx(edgeSelected(packedColor))) / (frame.viewport.y * 0.5) / zoom;
     // Bezier curves end at the target's center; loops on its circle already
     let targetR = select(sizes[tgt] * baseWidth, 0.0, src == tgt);
     tTip = clamp(1.0 - targetR / speed, 0.0, 1.0);

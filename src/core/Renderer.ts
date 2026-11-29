@@ -9,7 +9,7 @@ import type { GraphGPUOptions, GraphGPUError, RenderStats, ColorInput } from '..
 import type { Graph } from './Graph';
 import { Camera } from './Camera';
 import type { PositionTarget } from '../layout/GPUForceLayout';
-import { NODE_SHADER, EDGE_SHADER } from '../shaders';
+import { NODE_SHADER, EDGE_SHADER, DIM_OPACITY } from '../shaders';
 import { CURVE_SEGMENTS, curveControl } from './EdgeCurves';
 import { parseColor } from '../utils/color';
 import { offsetWithin } from '../utils/dom';
@@ -20,7 +20,8 @@ import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceL
 // -----------------------------------------------------------
 
 // NodeUniforms: camera (3×vec4) + viewport (vec2) + time (f32) + nodeScale (f32)
-const NODE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1); // 64 bytes
+// NodeUniforms: ... + dim (+ 3 pad)
+const NODE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1 + 4); // 80 bytes
 
 // EdgeUniforms: camera (3×vec4) + viewport (vec2) + edgeOpacity + nodeScale
 //               + edgeWidth (+ 3 pad)
@@ -31,6 +32,16 @@ const DEFAULT_FONT_FAMILY = '-apple-system,"Segoe UI",Helvetica,Arial,sans-serif
 /** Per-node flags (the node shader's `flags`) */
 const NODE_SELECTED = 1;
 const NODE_HIDDEN = 2;
+const NODE_HOVERED = 4;
+const NODE_HIGHLIGHTED = 8;
+
+/** Per-edge flags, in its color's alpha byte (0: not drawn) */
+const EDGE_LIVE = 0x80;
+const EDGE_SELECTED = 1;
+const EDGE_HIGHLIGHTED = 2;
+
+/** Past this many edges changing highlight, re-upload them all instead of patching */
+const MAX_EDGE_FLAG_PATCHES = 1024;
 
 /** Edge edits always patched one run at a time, below this many */
 const MIN_EDGE_PATCHES = 64;
@@ -113,6 +124,9 @@ export class Renderer implements PositionTarget {
     selectionDirty: boolean = false;
     /** The graph's visibility the hidden flags reflect */
     private flagsVisibility: number = -1;
+    /** Flags changed since the last upload: [from, to) (all of them after bulk changes) */
+    private flagsFrom: number = Infinity;
+    private flagsTo: number = 0;
 
     // Label overlay (Canvas2D on top of WebGPU)
     private labelCanvas: HTMLCanvasElement | null = null;
@@ -130,6 +144,7 @@ export class Renderer implements PositionTarget {
     private labelsVisible: boolean = true;
     private labelColor: string | null = null;
     private edgeUniforms = new Float32Array(EDGE_UNIFORM_SIZE / 4);
+    private nodeUniforms = new Float32Array(NODE_UNIFORM_SIZE / 4);
     private edgeWidth: number = 0; // CSS px, 0 = scale with nodes
     private arrows: boolean = false;
 
@@ -826,15 +841,19 @@ export class Renderer implements PositionTarget {
         }
 
         if (this.selectionDirty || all) {
-            this.device.queue.writeBuffer(
-                this.gpuSelection, 0,
-                this.nodeFlags.buffer, 0, n * 4,
-            );
+            // Just the range that changed (e.g. one hovered node)
+            const from = all ? 0 : Math.min(this.flagsFrom, n);
+            const to = all ? n : Math.min(this.flagsTo, n);
+            if (to > from) {
+                this.device.queue.writeBuffer(this.gpuSelection, from * 4, this.nodeFlags.buffer, from * 4, (to - from) * 4);
+            }
         }
 
         this.graph.dirtyNodes = false;
         this.graph.dirtyNodeAttributes = false;
         this.selectionDirty = false;
+        this.flagsFrom = Infinity;
+        this.flagsTo = 0;
     }
 
     /**
@@ -991,7 +1010,7 @@ export class Renderer implements PositionTarget {
         const lane = this.lanes[i];
         data[o] = (src | (lane << 26)) >>> 0;
         data[o + 1] = tgt;
-        data[o + 2] = packColor(c[i * 3], c[i * 3 + 1], c[i * 3 + 2], this.selectedEdges.has(i));
+        data[o + 2] = packColor(c[i * 3], c[i * 3 + 1], c[i * 3 + 2], this.edgeFlags(i));
         // Lane 1+ and self-loops are drawn as curves, from the curve list
         this.placeCurve(i, lane !== 0 || src === tgt);
         return 1;
@@ -1033,7 +1052,7 @@ export class Renderer implements PositionTarget {
         this.graph.dirtyLabels = false;
 
         // Write uniforms
-        const uniforms = new Float32Array(16);
+        const uniforms = this.nodeUniforms;
 
         // Camera matrix (3 × vec4, 12 floats)
         uniforms.set(this.camera.matrix, 0);
@@ -1045,6 +1064,8 @@ export class Renderer implements PositionTarget {
         // Time + nodeScale
         uniforms[14] = t;
         uniforms[15] = this.nodeScale;
+        const dim = this.highlighting ? 1 : 0;
+        uniforms[16] = dim;
 
         this.device.queue.writeBuffer(this.nodeUniformBuffer, 0, uniforms);
 
@@ -1055,6 +1076,7 @@ export class Renderer implements PositionTarget {
         edgeUniforms[15] = this.nodeScale;
         edgeUniforms[16] = this.edgeWidth * this.pixelRatio; // device pixels
         edgeUniforms[17] = this.arrows ? 1 : 0;
+        edgeUniforms[18] = dim;
         this.device.queue.writeBuffer(this.edgeUniformBuffer, 0, edgeUniforms);
 
         // Begin render pass
@@ -1277,9 +1299,86 @@ export class Renderer implements PositionTarget {
     /** Set selection state for a node (1.0 = selected, 0.0 = not) */
     setSelection(nodeId: number, selected: boolean): void {
         if (this.nodeFlags.length <= nodeId) this.growFlags(Math.max(nodeId + 1, this.graph.nodeSlots));
-        if (selected) this.nodeFlags[nodeId] |= NODE_SELECTED;
-        else this.nodeFlags[nodeId] &= ~NODE_SELECTED;
+        this.setFlag(nodeId, NODE_SELECTED, selected);
+    }
+
+    /** Set or clear a node's flag (to be uploaded) */
+    private setFlag(slot: number, flag: number, on: boolean): void {
+        if (this.nodeFlags.length <= slot) this.growFlags(Math.max(slot + 1, this.graph.nodeSlots));
+        const flags = this.nodeFlags;
+        const next = on ? flags[slot] | flag : flags[slot] & ~flag;
+        if (next === flags[slot]) return;
+        flags[slot] = next;
+        if (slot < this.flagsFrom) this.flagsFrom = slot;
+        if (slot + 1 > this.flagsTo) this.flagsTo = slot + 1;
         this.selectionDirty = true;
+    }
+
+    /** Every node's flags changed (to be uploaded) */
+    private allFlagsChanged(): void {
+        this.flagsFrom = 0;
+        this.flagsTo = Infinity;
+        this.selectionDirty = true;
+    }
+
+    // =========================================================
+    // Hover & highlight
+    // =========================================================
+
+    private hovered: number = -1;
+
+    /** Draw a (subtle) ring around the hovered node; -1: none */
+    setHovered(slot: number): void {
+        if (slot === this.hovered) return;
+        if (this.hovered >= 0) this.setFlag(this.hovered, NODE_HOVERED, false);
+        this.hovered = slot;
+        if (slot >= 0) this.setFlag(slot, NODE_HOVERED, true);
+    }
+
+    private highlightedNodes = new Set<number>();
+    private highlightedEdges = new Set<number>();
+
+    /** Whether a highlight is on (everything else drawn faded) */
+    get highlighting(): boolean {
+        return this.highlightedNodes.size > 0 || this.highlightedEdges.size > 0;
+    }
+
+    /**
+     * Highlight these nodes and edges, fading everything else (empty:
+     * no highlight). Only what changed gets updated.
+     */
+    setHighlight(nodes: Iterable<number>, edges: Iterable<number>): void {
+        const nextNodes = new Set(nodes);
+        const nextEdges = new Set(edges);
+        for (const slot of this.highlightedNodes) if (!nextNodes.has(slot)) this.setFlag(slot, NODE_HIGHLIGHTED, false);
+        for (const slot of nextNodes) this.setFlag(slot, NODE_HIGHLIGHTED, true);
+
+        const changed: number[] = [];
+        for (const e of this.highlightedEdges) if (!nextEdges.has(e)) changed.push(e);
+        for (const e of nextEdges) if (!this.highlightedEdges.has(e)) changed.push(e);
+        this.highlightedNodes = nextNodes;
+        this.highlightedEdges = nextEdges;
+        if (changed.length > MAX_EDGE_FLAG_PATCHES) this.graph.invalidateEdges();
+        else for (const e of changed) this.patchEdgeColor(e);
+        this.invalidate();
+    }
+
+    /** A node or edge is going away: it's no longer hovered or highlighted */
+    forget(type: 'node' | 'edge', slot: number): void {
+        if (type === 'node') {
+            if (this.hovered === slot) this.setHovered(-1);
+            if (this.highlightedNodes.delete(slot)) this.setFlag(slot, NODE_HIGHLIGHTED, false);
+        } else {
+            this.highlightedEdges.delete(slot);
+        }
+    }
+
+    /** Flags of an edge, for its color's alpha byte */
+    private edgeFlags(id: number): number {
+        let flags = EDGE_LIVE;
+        if (this.selectedEdges.size > 0 && this.selectedEdges.has(id)) flags |= EDGE_SELECTED;
+        if (this.highlightedEdges.size > 0 && this.highlightedEdges.has(id)) flags |= EDGE_HIGHLIGHTED;
+        return flags;
     }
 
     private growFlags(length: number): void {
@@ -1302,7 +1401,7 @@ export class Renderer implements PositionTarget {
         // Slots past the graph's (e.g. after clear()) start visible
         for (let i = n; i < flags.length; i++) flags[i] &= ~NODE_HIDDEN;
         this.flagsVisibility = g.visibilityVersion;
-        this.selectionDirty = true;
+        this.allFlagsChanged();
     }
 
     // Selected edges (drawn wider and fully opaque)
@@ -1336,7 +1435,7 @@ export class Renderer implements PositionTarget {
         const word = this.edgeData[id * 3 + 2];
         if (word >>> 24 === 0) return; // removed slot
         const c = this.graph.edgeColors;
-        this.edgeData[id * 3 + 2] = packColor(c[id * 3], c[id * 3 + 1], c[id * 3 + 2], this.selectedEdges.has(id));
+        this.edgeData[id * 3 + 2] = packColor(c[id * 3], c[id * 3 + 1], c[id * 3 + 2], this.edgeFlags(id));
         this.device.queue.writeBuffer(this.gpuEdges, id * 12 + 8, this.edgeData.buffer as ArrayBuffer, (id * 3 + 2) * 4, 4);
         const k = this.curveOf[id];
         if (k >= 0 && k < this.gpuCurveCapacity) {
@@ -1349,7 +1448,7 @@ export class Renderer implements PositionTarget {
     clearSelection(): void {
         const flags = this.nodeFlags;
         for (let i = 0; i < flags.length; i++) flags[i] &= ~NODE_SELECTED;
-        this.selectionDirty = true;
+        this.allFlagsChanged();
     }
 
     /** Initialize overlay canvases */
@@ -1616,6 +1715,8 @@ export class Renderer implements PositionTarget {
             count++;
         }
 
+        const dimming = this.highlighting;
+
         // ---- 3. Drop labels overlapping any node circle ----
         if (count > 0) {
             const grid = this.buildNodeGrid(slots, qMinX, qMinY, qMaxX, qMaxY);
@@ -1634,6 +1735,8 @@ export class Renderer implements PositionTarget {
                 const font = fonts[i];
                 if (lctx.font !== font) lctx.font = font;
                 lctx.save();
+                // Faded with its edge while something else is highlighted
+                if (dimming && !this.highlightedEdges.has(cand[i])) lctx.globalAlpha = DIM_OPACITY;
                 lctx.translate(info[o], info[o + 1]);
                 lctx.rotate(info[o + 2]);
                 lctx.fillText(graph.getEdgeTag(cand[i])!, 0, -info[o + 3]);
@@ -1673,6 +1776,8 @@ export class Renderer implements PositionTarget {
                 const lum = colors[id * 4] * 0.2126 + colors[id * 4 + 1] * 0.7152 + colors[id * 4 + 2] * 0.0722;
                 lctx.fillStyle = lum > 0.189 ? 'rgba(0,0,0,0.88)' : 'rgba(255,255,255,0.93)';
             }
+            // Faded with its node while something else is highlighted
+            if (dimming) lctx.globalAlpha = this.highlightedNodes.has(id) ? 1 : DIM_OPACITY;
             lctx.fillText(disp, sx, sy);
         }
 
@@ -1867,12 +1972,10 @@ class FrameStats implements RenderStats {
     }
 }
 
-/** Pack an RGB color (0-1) into rgba8unorm with alpha = 255 */
-function packColor(r: number, g: number, b: number, selected: boolean = false): number {
+/** Pack an RGB color (0-1) into rgba8unorm, the edge's flags (EDGE_LIVE | ...) as alpha */
+function packColor(r: number, g: number, b: number, flags: number): number {
     const to8 = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
-    // Alpha: 255 = normal, 128 = selected (0 = removed slot)
-    const alpha = selected ? 128 : 255;
-    return (to8(r) | (to8(g) << 8) | (to8(b) << 16) | (alpha << 24)) >>> 0;
+    return (to8(r) | (to8(g) << 8) | (to8(b) << 16) | (flags << 24)) >>> 0;
 }
 
 /**

@@ -148,6 +148,7 @@ export class GraphGPU {
         // (here or through getGraph()), don't leave them selected,
         // hovered or dragged
         this.graph.onRemove((type, id) => {
+            if (type !== 'clear') this.renderer.forget(type, id);
             if (type === 'node') {
                 this.controls.forget([id], []);
                 this.renderer.setSelection(id, false);
@@ -162,6 +163,9 @@ export class GraphGPU {
                 this.pins.clear();
                 this.renderer.clearSelection();
                 this.renderer.clearEdgeSelection();
+                this.renderer.setHovered(-1);
+                this.renderer.setHighlight([], []);
+                this.manualHighlight = false;
                 this.endTransition();
                 // A new graph: its first load isn't laid out yet
                 this.fresh.clear();
@@ -189,6 +193,22 @@ export class GraphGPU {
             const edge = e.target as { id: number } | null;
             if (edge) this.renderer.setEdgeSelection(edge.id % SLOT_SPAN, false);
         });
+
+        // Hover ring, and (optionally) the hovered/selected neighborhood
+        this.controls.on('node:hover', (e) => {
+            const slot = (e.target as Node).id % SLOT_SPAN;
+            if (options.interaction?.hoverRing !== false) this.renderer.setHovered(slot);
+            this.hovered = slot;
+            this.autoHighlight();
+        });
+        this.controls.on('node:hoverout', () => {
+            this.renderer.setHovered(-1);
+            this.hovered = -1;
+            this.autoHighlight();
+        });
+        for (const type of ['node:select', 'node:deselect'] as const) {
+            this.controls.on(type, () => this.autoHighlight());
+        }
     }
 
     // =========================================================
@@ -1188,6 +1208,82 @@ export class GraphGPU {
      */
     getFps(): number {
         return this.renderer.getFps();
+    }
+
+    // =========================================================
+    // Highlight
+    // =========================================================
+
+    /** Hovered node slot (-1: none) */
+    private hovered: number = -1;
+    /** The app set a highlight itself: hover/selection don't touch it */
+    private manualHighlight: boolean = false;
+
+    /**
+     * Highlight nodes (and edges), fading everything else. Without
+     * `edges`, the edges between the given nodes are highlighted.
+     * Replaces any highlight; clearHighlight() ends it.
+     *
+     * @example
+     *   g.highlight(path.nodes, path.edges);
+     */
+    highlight(nodes: NodeRef | NodeRef[], edges?: EdgeRef | EdgeRef[]): void {
+        this.manualHighlight = true;
+        const slots = this.nodeSlots(nodes);
+        this.renderer.setHighlight(slots, edges !== undefined ? this.edgeSlots(edges) : this.edgesAmong(slots));
+    }
+
+    /** Highlight nodes with their neighbors and the edges in between, fading everything else */
+    highlightNeighbors(nodes: NodeRef | NodeRef[]): void {
+        this.manualHighlight = true;
+        this.highlightNeighborhood(this.nodeSlots(nodes));
+    }
+
+    /** End the highlight: everything is drawn normally again */
+    clearHighlight(): void {
+        this.manualHighlight = false;
+        this.renderer.setHighlight([], []);
+        this.autoHighlight();
+    }
+
+    /** Highlight what hover/selection call for (interaction.highlightNeighbors) */
+    private autoHighlight(): void {
+        if (this.manualHighlight || !this.options.interaction?.highlightNeighbors) return;
+        if (this.hovered >= 0) this.highlightNeighborhood([this.hovered]);
+        else this.highlightNeighborhood(this.controls.getSelectedNodes());
+    }
+
+    /** These nodes, their (visible) neighbors and the edges to them */
+    private highlightNeighborhood(slots: Iterable<number>): void {
+        const g = this.graph;
+        const nodes = new Set<number>();
+        const edges: number[] = [];
+        for (const slot of slots) {
+            if (!g.isNodeActive(slot)) continue;
+            nodes.add(slot);
+            for (const e of g.getNodeEdgeIds(slot)) {
+                if (!g.isEdgeVisible(e)) continue;
+                edges.push(e);
+                const a = g.edgeIndices[e * 2], b = g.edgeIndices[e * 2 + 1];
+                nodes.add(a === slot ? b : a);
+            }
+        }
+        this.renderer.setHighlight(nodes, edges);
+    }
+
+    /** The edges whose both ends are among `slots` */
+    private edgesAmong(slots: number[]): number[] {
+        const g = this.graph;
+        const set = new Set(slots);
+        const edges: number[] = [];
+        for (const slot of set) {
+            for (const e of g.getNodeEdgeIds(slot)) {
+                const a = g.edgeIndices[e * 2], b = g.edgeIndices[e * 2 + 1];
+                // Each edge once: from its source's side
+                if (a === slot && set.has(b)) edges.push(e);
+            }
+        }
+        return edges;
     }
 
     // =========================================================

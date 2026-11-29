@@ -141,7 +141,7 @@ describe('Renderer: edges', () => {
         const edge = g.getGraph().getEdge(3)!;
         expect(data[3 * 3]).toBe(edge.source);
         expect(data[3 * 3 + 1]).toBe(edge.target);
-        expect(data[3 * 3 + 2] >>> 24).toBe(255); // visible
+        expect(data[3 * 3 + 2] >>> 24).toBe(0x80); // visible (live, no flags)
     });
 
     it('does not re-upload edges when nodes move', async () => {
@@ -502,11 +502,11 @@ describe('Renderer: edge selection', () => {
         const writes = gpu.writes.slice(before);
         expect(writes).toEqual([{ buffer: renderer.gpuEdges, bytes: 4 }]);
         const words = new Uint32Array(renderer.gpuEdges.data, 0, 9 * 3);
-        expect(words[3 * 3 + 2] >>> 24).toBe(128);
+        expect(words[3 * 3 + 2] >>> 24).toBe(0x81);
         expect(await framesDrawn(1)).toBe(1);
 
         renderer.setEdgeSelection(3, false);
-        expect(new Uint32Array(renderer.gpuEdges.data, 0, 9 * 3)[3 * 3 + 2] >>> 24).toBe(255);
+        expect(new Uint32Array(renderer.gpuEdges.data, 0, 9 * 3)[3 * 3 + 2] >>> 24).toBe(0x80);
     });
 
     it('keeps the selection across full edge uploads', async () => {
@@ -515,7 +515,7 @@ describe('Renderer: edge selection', () => {
         renderer.setEdgeSelection(2, true);
         g.link(0, 'e', 7); // structure change: full re-upload
         await flushFrames(1);
-        expect(new Uint32Array(renderer.gpuEdges.data, 0, 10 * 3)[2 * 3 + 2] >>> 24).toBe(128);
+        expect(new Uint32Array(renderer.gpuEdges.data, 0, 10 * 3)[2 * 3 + 2] >>> 24).toBe(0x81);
     });
 });
 
@@ -909,10 +909,10 @@ describe('Renderer: parallel edges and self-loops', () => {
         g.selectEdges(again);
         await flushFrames(1);
         const r = (g as unknown as { renderer: { curveData: Uint32Array } }).renderer;
-        expect(r.curveData[2] >>> 24).toBe(128); // alpha 128: selected
+        expect(r.curveData[2] >>> 24).toBe(0x81); // live | selected
         g.clearSelection();
         await flushFrames(1);
-        expect(r.curveData[2] >>> 24).toBe(255);
+        expect(r.curveData[2] >>> 24).toBe(0x80);
     });
 });
 
@@ -984,6 +984,67 @@ describe('Renderer: hidden nodes and edges', () => {
         g.clearSelection();
         await flushFrames(1);
         expect(r.nodeFlags[3]).toBe(2);
+    });
+});
+
+describe('Renderer: hover and highlight', () => {
+    type R = { nodeFlags: Uint32Array; edgeData: Uint32Array; gpuSelection: FakeBuffer; nodeUniformBuffer: FakeBuffer; edgeUniformBuffer: FakeBuffer };
+    const renderer = () => (g as unknown as { renderer: R }).renderer;
+    const controls = () => (g as unknown as { controls: { emit(type: string, target: unknown): void } }).controls;
+
+    it('rings the hovered node, uploading just its flags', async () => {
+        await flushFrames(1);
+        gpu.writes = [];
+        controls().emit('node:hover', g.what(4));
+        await flushFrames(1);
+        expect(renderer().nodeFlags[4] & 4).toBe(4);
+        const flagWrites = gpu.writes.filter((w) => w.buffer === renderer().gpuSelection);
+        expect(flagWrites.map((w) => w.bytes)).toEqual([4]);
+        controls().emit('node:hoverout', g.what(4));
+        await flushFrames(1);
+        expect(renderer().nodeFlags[4] & 4).toBe(0);
+    });
+
+    it('highlights nodes and the edges among them, dimming the rest', async () => {
+        await flushFrames(1);
+        g.highlight([2, 3, 4]);
+        await flushFrames(1);
+        const r = renderer();
+        expect([1, 2, 3, 4, 5].map((i) => r.nodeFlags[i] & 8)).toEqual([0, 8, 8, 8, 0]);
+        // Edges 2→3 and 3→4: highlighted (0x80 | 2); 1→2 isn't
+        expect([1, 2, 3].map((e) => r.edgeData[e * 3 + 2] >>> 24)).toEqual([0x80, 0x82, 0x82]);
+        // dim on, in both shaders' uniforms
+        expect(new Float32Array(r.nodeUniformBuffer.data)[16]).toBe(1);
+        expect(new Float32Array(r.edgeUniformBuffer.data)[18]).toBe(1);
+
+        g.clearHighlight();
+        await flushFrames(1);
+        expect(r.nodeFlags[3] & 8).toBe(0);
+        expect(r.edgeData[2 * 3 + 2] >>> 24).toBe(0x80);
+        expect(new Float32Array(r.nodeUniformBuffer.data)[16]).toBe(0);
+        expect(gpu.errors).toEqual([]);
+    });
+
+    it('takes explicit edges, and neighborhoods', async () => {
+        g.highlight([0], [5]);
+        await flushFrames(1);
+        const r = renderer();
+        expect(r.edgeData[5 * 3 + 2] >>> 24).toBe(0x82);
+        expect(r.edgeData[0 * 3 + 2] >>> 24).toBe(0x80);
+        g.highlightNeighbors(5);
+        await flushFrames(1);
+        expect([3, 4, 5, 6, 7].map((i) => r.nodeFlags[i] & 8)).toEqual([0, 8, 8, 8, 0]);
+        expect([4, 5].map((e) => r.edgeData[e * 3 + 2] >>> 24)).toEqual([0x82, 0x82]);
+        expect(r.edgeData[5 * 3 + 2] >>> 24).toBe(0x82); // 5→6 still (now as a neighbor edge)
+    });
+
+    it('forgets removed nodes', async () => {
+        g.highlight([3, 4]);
+        controls().emit('node:hover', g.what(3));
+        g.unput(3);
+        const id = g.put('n', { name: 'reused' }); // slot 3 again
+        await flushFrames(1);
+        expect(renderer().nodeFlags[id % (1 << 26)] & (4 | 8)).toBe(0);
     });
 });
 

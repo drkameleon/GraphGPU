@@ -299,6 +299,16 @@ export interface InteractionOptions {
 
     /** Box selection: shift-drag on empty canvas selects the nodes inside */
     lasso?: boolean;
+
+    /** A subtle ring around the hovered node. Default: true */
+    hoverRing?: boolean;
+
+    /**
+     * Hovering a node highlights it, its edges and its neighbors, and
+     * fades everything else; with nothing hovered, the selection's
+     * neighborhood is (if anything is selected). Default: false
+     */
+    highlightNeighbors?: boolean;
 }
 
 // -----------------------------------------------------------
