@@ -676,16 +676,16 @@ describe('Renderer: device limits', () => {
     });
 
     it('draws what fits and reports the rest, instead of failing', async () => {
-        // Room for 750 edges (16 B each) and 512 nodes (16 B of color each)
-        const { h, c, errors } = await withLimits({}, { maxBufferSize: 12_000, maxStorageBufferBindingSize: 8 * 512 });
+        // Storage bindings of 8 KiB: room for 512 nodes (16 B of color each) and 512 edges (16 B each)
+        const { h, c, errors } = await withLimits({}, { maxBufferSize: 12_000, maxStorageBufferBindingSize: 16 * 512 });
         for (let i = 0; i < 600; i++) h.put('n');
         for (let i = 0; i < 1500; i++) h.link(i % 600, 'e', (i + 1 + Math.floor(i / 600)) % 600);
         await flushFrames(2);
         expect(gpu.errors).toEqual([]);
-        expect(gpu.draws.slice(-2)).toEqual([[6, 750], [6, 512]]);
+        expect(gpu.draws.slice(-2)).toEqual([[6, 512], [6, 512]]);
         expect(errors.map((e) => e.kind)).toEqual(['limit', 'limit']);
         expect(errors[0].message).toMatch(/600 nodes don't fit .* only the first 512 are drawn/);
-        expect(errors[1].message).toMatch(/1500 edges don't fit .* only the first 750 are drawn/);
+        expect(errors[1].message).toMatch(/1500 edges don't fit .* only the first 512 are drawn/);
         h.destroy();
         c.remove();
     });
@@ -707,8 +707,9 @@ describe('Renderer: device limits', () => {
         await flushFrames(2);
         for (let i = 0; i < 150; i++) h.link(i % 20, 'e', (i + 1) % 20);
         await flushFrames(2);
-        expect(errors.map((e) => e.kind)).toEqual(['limit']);
-        expect(errors[0].message).toMatch(/too many for the GPU layout/);
+        // (the renderer's edge list hits the same limit: reported too)
+        expect(errors.every((e) => e.kind === 'limit')).toBe(true);
+        expect(errors.some((e) => /too many for the GPU layout/.test(e.message))).toBe(true);
         expect(gpu.errors).toEqual([]);
         h.destroy();
         c.remove();
@@ -1078,6 +1079,45 @@ describe('Renderer: node styles', () => {
         expect(data[4 * 2 + 1]).toBe((0xFF << 8 | 0xFF << 24) >>> 0); // green, opaque
         expect(data[3 * 2]).toBe(0);
         expect(gpu.errors).toEqual([]);
+    });
+});
+
+describe('Renderer: culling', () => {
+    async function culled(culling: boolean | 'auto') {
+        await flushFrames(1); // (the shared graph's first frame)
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        const h = new GraphGPU({ canvas: c, culling });
+        for (let i = 0; i < 10; i++) h.put('n');
+        for (let i = 1; i < 10; i++) h.link(i - 1, 'e', i);
+        h.link(3, 'loop', 3);
+        await h.init();
+        gpu.draws = [];
+        gpu.indirectDraws = [];
+        await flushFrames(1);
+        return { h, c };
+    }
+
+    it('draws through the culling pass: indirect draws of the visible lists', async () => {
+        const { h, c } = await culled(true);
+        expect(gpu.entryPoints).toEqual(expect.arrayContaining(['cs_mark_nodes', 'cs_mark_edges', 'cs_mark_curves', 'cs_scan', 'cs_scatter']));
+        expect(gpu.draws).toEqual([]);
+        // Straight edges, curves, nodes: their draw arguments, 256 bytes apart
+        expect(gpu.indirectDraws.map((d) => d.offset)).toEqual([256, 512, 0]);
+        const args = new Uint32Array(gpu.indirectDraws[0].buffer.data);
+        expect([args[0], args[64], args[128]]).toEqual([6, 6, 6 * 16]); // vertex counts (instance counts: the pass's)
+        expect(gpu.errors).toEqual([]);
+        h.destroy();
+        c.remove();
+    });
+
+    it("doesn't cull small graphs by default ('auto')", async () => {
+        const { h, c } = await culled('auto');
+        expect(gpu.indirectDraws).toEqual([]);
+        expect(gpu.draws).toEqual([[6, 10], [6 * 16, 1], [6, 10]]); // (the loop's slot too: skipped in the shader)
+        h.destroy();
+        c.remove();
     });
 });
 

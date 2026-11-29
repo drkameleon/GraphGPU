@@ -68,7 +68,7 @@ struct FrameUniforms {
   maxNodePx: f32,
   atlasRows: f32,    // icon atlas height, in cells
   pixelRatio: f32,   // device px per CSS px (border widths are CSS px)
-  _pad0: f32,
+  culled: f32,       // 1: instances are the culling pass's list of visible ids
   _pad1: f32,
   _pad2: f32,
 };
@@ -76,6 +76,13 @@ struct FrameUniforms {
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var atlasSampler: sampler;
+// Node data, pulled by id
+@group(0) @binding(3) var<storage, read> nodePositions: array<vec2f>;
+@group(0) @binding(4) var<storage, read> nodeColors: array<vec4f>;
+@group(0) @binding(5) var<storage, read> nodeSizes: array<f32>;
+@group(0) @binding(6) var<storage, read> nodeFlags: array<u32>;
+@group(0) @binding(7) var<storage, read> nodeStyles: array<vec2u>;
+@group(0) @binding(8) var<storage, read> visibleNodes: array<u32>;
 
 ${NODE_COMMON_WGSL}
 
@@ -120,12 +127,15 @@ fn nodeRadius(size: f32) -> f32 {
 @vertex
 fn vs_node(
   @builtin(vertex_index) vi: u32,
-  @location(0) center: vec2f,
-  @location(1) color: vec4f,
-  @location(2) size: f32,
-  @location(3) flags: u32,      // NODE_SELECTED | NODE_HIDDEN | NODE_HOVERED | NODE_HIGHLIGHTED
-  @location(4) style: vec2u,    // shape | border | icon, border color (rgba8)
+  @builtin(instance_index) ii: u32,
 ) -> VSOut {
+  // Instance i: node i, or (culled) the i-th visible one
+  let id = select(ii, visibleNodes[ii], frame.culled > 0.5);
+  let center = nodePositions[id];
+  let color = nodeColors[id];
+  let size = nodeSizes[id];
+  let flags = nodeFlags[id];    // NODE_SELECTED | NODE_HIDDEN | NODE_HOVERED | NODE_HIGHLIGHTED | NODE_FOCUSED
+  let style = nodeStyles[id];   // shape | border | icon, border color (rgba8)
   var out: VSOut;
   if ((flags & NODE_HIDDEN) != 0u) {
     // Hidden: a degenerate quad outside the clip volume
@@ -279,13 +289,17 @@ struct FrameUniforms {
   pixelRatio: f32,  // device px per CSS px (edge widths are CSS px)
   minNodePx: f32,   // node on-screen radius limits, device px (0: none)
   maxNodePx: f32,
-  _pad4: f32,
+  culled: f32,      // 1: instances are the culling pass's list of visible ones
   _pad5: f32,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<storage, read> positions: array<vec2f>;
 @group(0) @binding(2) var<storage, read> sizes: array<f32>;
+// Edge instances (the straight list, or the curve list), pulled by index:
+// src | lane << 26, tgt, color (rgba8, alpha = flags), style
+@group(0) @binding(3) var<storage, read> instances: array<vec4u>;
+@group(0) @binding(4) var<storage, read> visible: array<u32>;
 
 ${CURVES_WGSL}
 
@@ -465,14 +479,20 @@ fn arrowVertex(base: vec2f, tip: vec2f, corner: u32, color: vec4f) -> VSOut {
 var<private> ET: array<f32, 6> = array<f32, 6>(0.0, 1.0, 0.0, 0.0, 1.0, 1.0);
 var<private> ES: array<f32, 6> = array<f32, 6>(-1.0, -1.0, 1.0, 1.0, -1.0, 1.0);
 
+/** Instance i: entry i, or (culled) the i-th visible one */
+fn instanceAt(ii: u32) -> vec4u {
+  return instances[select(ii, visible[ii], frame.culled > 0.5)];
+}
+
 @vertex
 fn vs_edge(
   @builtin(vertex_index) vi: u32,
-  @location(0) ends: vec2u,
-  @location(1) packedColor: vec4f,
-  @location(2) style: u32,
+  @builtin(instance_index) ii: u32,
 ) -> VSOut {
-  edgeStyle = style;
+  let instance = instanceAt(ii);
+  let ends = instance.xy;
+  let packedColor = unpack4x8unorm(instance.z);
+  edgeStyle = instance.w;
   let src = ends.x & ID_MASK;
   let lane = ends.x >> 26u;
   // Removed slot (alpha 0), or drawn by vs_curve
@@ -512,10 +532,12 @@ fn vs_edge(
 @vertex
 fn vs_curve(
   @builtin(vertex_index) vi: u32,
-  @location(0) ends: vec2u,
-  @location(1) packedColor: vec4f,
-  @location(2) style: u32,
+  @builtin(instance_index) ii: u32,
 ) -> VSOut {
+  let instance = instanceAt(ii);
+  let ends = instance.xy;
+  let packedColor = unpack4x8unorm(instance.z);
+  let style = instance.w;
   edgeStyle = style;
   if (packedColor.a == 0.0) {
     return hidden(packedColor.rgb);
@@ -1024,5 +1046,207 @@ fn cs_grid_forces(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   forces[i] = force + contact / massOf(i) + springsAndGravity(i, pos_i);
+}
+`;
+
+/**
+ * Culling: per list (nodes, straight edges, curves), the entries on
+ * screen are compacted into a list of visible ids, kept in id order
+ * (so overlapping nodes stack the same way as without culling), and
+ * counted into indirect draw arguments (vertexCount, instanceCount,
+ * firstVertex, firstInstance). Three passes: mark the visible entries
+ * and count them per workgroup; scan the counts into offsets (one
+ * workgroup); scatter. Removed and hidden entries drop out, and so do
+ * edges shorter than half a pixel (no arrowheads to show).
+ */
+export const CULL_SHADER = /* wgsl */ `
+
+struct Camera {
+  col0: vec4f,
+  col1: vec4f,
+  col2: vec4f,
+};
+
+struct CullParams {
+  camera: Camera,
+  viewport: vec2f,   // device px
+  nodeScale: f32,
+  minNodePx: f32,
+  maxNodePx: f32,
+  count: u32,        // entries in this pass's list
+  marginPx: f32,     // room for line widths, arrowheads, halos
+  arrows: f32,
+};
+
+@group(0) @binding(0) var<uniform> params: CullParams;
+@group(0) @binding(1) var<storage, read> positions: array<vec2f>;
+@group(0) @binding(2) var<storage, read> sizes: array<f32>;
+@group(0) @binding(3) var<storage, read> flags: array<u32>;
+@group(0) @binding(4) var<storage, read> items: array<vec4u>;
+@group(0) @binding(5) var<storage, read_write> visible: array<u32>;
+@group(0) @binding(6) var<storage, read_write> args: array<u32>;
+@group(0) @binding(7) var<storage, read_write> marks: array<u32>;
+@group(0) @binding(8) var<storage, read_write> groups: array<u32>;
+
+${CURVES_WGSL}
+
+const ID_MASK: u32 = 0x3FFFFFFu;
+const NODE_HIDDEN: u32 = 2u;
+const GROUP: u32 = 64u;
+const SCAN_THREADS: u32 = 256u;
+
+var<workgroup> scan: array<u32, 256>;
+
+/** World → device px */
+fn toPx(p: vec2f) -> vec2f {
+  let cam = params.camera;
+  let clip = vec2f(
+    p.x * cam.col0.x + p.y * cam.col1.x + cam.col2.x,
+    p.x * cam.col0.y + p.y * cam.col1.y + cam.col2.y,
+  );
+  return vec2f((clip.x + 1.0) * 0.5 * params.viewport.x, (1.0 - clip.y) * 0.5 * params.viewport.y);
+}
+
+/** Device px per world unit */
+fn pxPerWorld() -> f32 {
+  return params.camera.col1.y * params.viewport.y * 0.5;
+}
+
+/** A node's on-screen radius, device px (within the size limits) */
+fn radiusPx(size: f32) -> f32 {
+  if (size <= 0.0) { return 0.0; }
+  var px = max(size * params.nodeScale * 0.01 * pxPerWorld(), params.minNodePx);
+  if (params.maxNodePx > 0.0) { px = min(px, params.maxNodePx); }
+  return px;
+}
+
+/** Whether a box (device px) reaches the screen, give or take a margin */
+fn onScreen(lo: vec2f, hi: vec2f, margin: f32) -> bool {
+  return hi.x >= -margin && hi.y >= -margin && lo.x <= params.viewport.x + margin && lo.y <= params.viewport.y + margin;
+}
+
+fn nodeVisible(id: u32) -> bool {
+  if ((flags[id] & NODE_HIDDEN) != 0u) { return false; }
+  let size = sizes[id];
+  if (size <= 0.0) { return false; }   // removed
+  let c = toPx(positions[id]);
+  let r = radiusPx(size) * 1.15 + 2.0;   // + the selection halo
+  return onScreen(c - r, c + r, params.marginPx);
+}
+
+fn edgeVisible(id: u32) -> bool {
+  let w = items[id];
+  if ((w.z >> 24u) == 0u) { return false; }   // removed or hidden
+  let src = w.x & ID_MASK;
+  let lane = w.x >> 26u;
+  if (lane != 0u || src == w.y) { return false; }   // drawn from the curve list
+  let a = toPx(positions[src]);
+  let b = toPx(positions[w.y]);
+  if (!onScreen(min(a, b), max(a, b), params.marginPx)) { return false; }
+  // Shorter than half a pixel: nothing to see (unless it has an arrowhead)
+  return params.arrows > 0.5 || distance(a, b) >= 0.5;
+}
+
+fn curveVisible(id: u32) -> bool {
+  let w = items[id];
+  if ((w.z >> 24u) == 0u) { return false; }
+  let src = w.x & ID_MASK;
+  let lane = w.x >> 26u;
+  let tgt = w.y;
+  var lo: vec2f;
+  var hi: vec2f;
+  if (src == tgt) {
+    // A self-loop: within its circle, next to the node
+    let k = pxPerWorld();
+    let nodeR = radiusPx(sizes[src]) / k;
+    let ring = f32(lane >> 2u);
+    let radius = max(LOOP_RADIUS * nodeR, LOOP_MIN_RADIUS * params.nodeScale * 0.01) * (1.0 + 0.5 * ring);
+    let reach = (nodeR + radius * 1.4) * k;
+    let c = toPx(positions[src]);
+    lo = c - reach;
+    hi = c + reach;
+  } else {
+    // A curve: within the triangle of its ends and control point
+    let pa = positions[src];
+    let pb = positions[tgt];
+    let flip = select(1.0, -1.0, src > tgt);
+    let d = pb - pa;
+    let control = (pa + pb) * 0.5 + vec2f(-d.y, d.x) * (laneSteps(lane) * CURVE_BEND * flip);
+    let a = toPx(pa);
+    let b = toPx(pb);
+    let c = toPx(control);
+    lo = min(min(a, b), c);
+    hi = max(max(a, b), c);
+  }
+  return onScreen(lo, hi, params.marginPx);
+}
+
+/** Inclusive prefix sum of v across the first n threads of the workgroup */
+fn workgroupScan(lid: u32, v: u32, n: u32) -> u32 {
+  scan[lid] = v;
+  workgroupBarrier();
+  for (var offset = 1u; offset < n; offset = offset * 2u) {
+    var add = 0u;
+    if (lid >= offset) { add = scan[lid - offset]; }
+    workgroupBarrier();
+    scan[lid] = scan[lid] + add;
+    workgroupBarrier();
+  }
+  return scan[lid];
+}
+
+/** Pass 1: mark (list-specific), and count per workgroup */
+fn markAndCount(id: u32, lid: u32, group: u32, keep: bool) {
+  let k = select(0u, 1u, keep);
+  if (id < params.count) { marks[id] = k; }
+  let total = workgroupScan(lid, k, GROUP);
+  if (lid == GROUP - 1u) { groups[group] = total; }
+}
+
+@compute @workgroup_size(64)
+fn cs_mark_nodes(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3u) {
+  let id = gid.x;
+  markAndCount(id, lid, wid.x, id < params.count && nodeVisible(id));
+}
+
+@compute @workgroup_size(64)
+fn cs_mark_edges(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3u) {
+  let id = gid.x;
+  markAndCount(id, lid, wid.x, id < params.count && edgeVisible(id));
+}
+
+@compute @workgroup_size(64)
+fn cs_mark_curves(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3u) {
+  let id = gid.x;
+  markAndCount(id, lid, wid.x, id < params.count && curveVisible(id));
+}
+
+/** Pass 2 (one workgroup): the group counts into exclusive offsets; the total is the instance count */
+@compute @workgroup_size(256)
+fn cs_scan(@builtin(local_invocation_index) lid: u32) {
+  let groupCount = (params.count + GROUP - 1u) / GROUP;
+  let chunk = (groupCount + SCAN_THREADS - 1u) / SCAN_THREADS;
+  let first = lid * chunk;
+  let last = min(first + chunk, groupCount);
+  var sum = 0u;
+  for (var g = first; g < last; g++) { sum += groups[g]; }
+  let inclusive = workgroupScan(lid, sum, SCAN_THREADS);
+  var offset = inclusive - sum;
+  for (var g = first; g < last; g++) {
+    let count = groups[g];
+    groups[g] = offset;
+    offset += count;
+  }
+  if (lid == SCAN_THREADS - 1u) { args[1] = inclusive; }
+}
+
+/** Pass 3: each kept entry to its place */
+@compute @workgroup_size(64)
+fn cs_scatter(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3u) {
+  let id = gid.x;
+  var k = 0u;
+  if (id < params.count) { k = marks[id]; }
+  let inclusive = workgroupScan(lid, k, GROUP);
+  if (k == 1u) { visible[groups[wid.x] + inclusive - 1u] = id; }
 }
 `;

@@ -391,6 +391,86 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
     check('node styles have no validation errors', err === null, err?.message);
 }
 
+// Culling: the same picture, drawing only what's on screen
+{
+    const r = renderer as unknown as { culling: boolean | 'auto'; indirect: GPUBuffer };
+    const looped = graph.addEdge({ tag: 'link', source: a, target: b });
+    const curved = graph.addEdge({ tag: 'link', source: b, target: a });
+    graph.edgeColors.set([0, 1, 0], looped * 3);
+    graph.edgeColors.set([0, 1, 0], curved * 3);
+    graph.invalidateEdges();
+    renderer.renderFrame(62);
+    const plain = [await sample(-0.6, 0.6), await sample(0, 0.6), await sample(0, 0.78)];
+    device.pushErrorScope('validation');
+    r.culling = true;
+    renderer.renderFrame(63);
+    const culled = [await sample(-0.6, 0.6), await sample(0, 0.6), await sample(0, 0.78)];
+    check('culling draws the same', culled.every((c, i) => fmt(c) === fmt(plain[i])), `${culled.map(fmt).join(' ')} vs ${plain.map(fmt).join(' ')}`);
+
+    // Node a off screen (left), b on it: one node, one straight edge, one curve kept
+    const camera = renderer.getCamera();
+    camera.setPosition(1.5, 0.6);
+    renderer.renderFrame(64);
+    const read = device.createBuffer({ size: 768, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = device.createCommandEncoder();
+    enc.copyBufferToBuffer(r.indirect, 0, read, 0, 768);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const args = new Uint32Array(read.getMappedRange().slice(0));
+    read.unmap();
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('culling keeps what is on screen', args[1] === 1 && args[65] === 1 && args[129] === 1,
+        `nodes ${args[1]}, edges ${args[65]}, curves ${args[129]}`);
+    check('culling has no validation errors', err === null, err?.message);
+
+    // Many nodes: the visible list is in id order (stable stacking), and
+    // has exactly the ones on screen
+    const extra: number[] = [];
+    for (let i = 0; i < 2000; i++) {
+        extra.push(graph.addNode({ tag: 'c', x: ((i * 37) % 200) / 40 - 1, y: ((i * 91) % 160) / 40 - 1, size: 1 }));
+    }
+    camera.setPosition(1, 0.5);
+    renderer.renderFrame(65);
+    const vis = r as unknown as { visibleNodeList: GPUBuffer };
+    const bytes = 4 * graph.nodeSlots;
+    const readList = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const readArgs = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc2 = device.createCommandEncoder();
+    enc2.copyBufferToBuffer(vis.visibleNodeList, 0, readList, 0, bytes);
+    enc2.copyBufferToBuffer(r.indirect, 0, readArgs, 0, 16);
+    device.queue.submit([enc2.finish()]);
+    await readList.mapAsync(GPUMapMode.READ);
+    await readArgs.mapAsync(GPUMapMode.READ);
+    const kept = new Uint32Array(readArgs.getMappedRange().slice(0))[1];
+    const list = new Uint32Array(readList.getMappedRange().slice(0)).subarray(0, kept);
+    let ordered = true;
+    for (let i = 1; i < list.length; i++) if (list[i] <= list[i - 1]) ordered = false;
+    // CPU, the pass's own rule: the node's box (radius, min 1.5 px, × 1.15
+    // for the halo, + 2 px) reaches the view grown by the margin (the
+    // widest line, at least 4 px, × 2 + 1, + 4: a 10 px edge was styled
+    // above); within a pixel of that border it's a toss-up
+    let expected = 0, ambiguous = 0;
+    const pxPerWorld = SIZE / 2;
+    const margin = Math.max(graph.maxEdgeWidth, 4) * 2 + 1 + 4;
+    for (let id = 0; id < graph.nodeSlots; id++) {
+        if (!graph.isNodeActive(id)) continue;
+        const [sx, sy] = camera.worldToScreen(graph.positions[id * 2], graph.positions[id * 2 + 1]);
+        const r = Math.max(graph.sizes[id] * 0.01 * pxPerWorld, 1.5) * 1.15 + 2;
+        const reach = margin + r;
+        const out = Math.max(-reach - sx, sx - SIZE - reach, -reach - sy, sy - SIZE - reach);
+        if (Math.abs(out) < 1) ambiguous++;
+        else if (out < 0) expected++;
+    }
+    check('culled list is in id order', ordered && kept > 100, `${kept} kept`);
+    check('culled list has the nodes on screen', kept >= expected && kept <= expected + ambiguous, `${kept} vs ${expected} (+${ambiguous} at the border)`);
+    for (const id of extra) graph.removeNode(id);
+    camera.setPosition(0, 0);
+    r.culling = 'auto';
+    graph.removeEdge(looped);
+    graph.removeEdge(curved);
+}
+
 // Hidden nodes aren't drawn (flags buffer), and come back
 {
     device.pushErrorScope('validation');

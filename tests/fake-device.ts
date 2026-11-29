@@ -41,6 +41,8 @@ export const gpu = {
     adapterFeatures: [] as string[],
     /** What the fake GPU's timestamp queries report for a render pass, ns */
     passNanoseconds: 2_500_000,
+    /** drawIndirect calls: the buffer and offset of the arguments */
+    indirectDraws: [] as { buffer: FakeBuffer; offset: number }[],
     /** queue.writeTexture calls */
     textureWrites: [] as { mipLevel: number; size: number[]; bytes: number }[],
     /** Canvas context configurations */
@@ -177,6 +179,7 @@ export function fakeDevice(limits?: Record<string, number>, features: Iterable<s
                         setBindGroup() {},
                         setVertexBuffer() {},
                         draw(vertices: number, instances = 1) { gpu.draws.push([vertices, instances]); },
+                        drawIndirect(buffer: FakeBuffer, offset: number) { gpu.indirectDraws.push({ buffer, offset }); },
                         end() {},
                     };
                 },
@@ -237,7 +240,7 @@ export function fakeDevice(limits?: Record<string, number>, features: Iterable<s
 export const WEBGPU_GLOBALS: Record<string, Record<string, number>> = {
     GPUBufferUsage: {
         MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8,
-        INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, QUERY_RESOLVE: 512,
+        INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512,
     },
     GPUShaderStage: { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 },
     GPUMapMode: { READ: 1, WRITE: 2 },
@@ -287,6 +290,7 @@ export function resetGPU(): void {
     gpu.deviceLimits = {};
     gpu.configs = [];
     gpu.textureWrites = [];
+    gpu.indirectDraws = [];
     gpu.adapterFeatures = [];
     gpu.passNanoseconds = 2_500_000;
     gpu.clearValue = null;
