@@ -104,6 +104,33 @@ export class NodeGrid {
     }
 
     /**
+     * Ids of the nodes whose centers are in a rectangle (world units),
+     * in ascending order, into `out` (returns how many)
+     */
+    inRect(minX: number, minY: number, maxX: number, maxY: number, out: Int32Array): number {
+        if (this.cols === 0) return 0;
+        const c0 = Math.max(0, Math.floor((minX - this.minX) / this.cell));
+        const c1 = Math.min(this.cols - 1, Math.floor((maxX - this.minX) / this.cell));
+        const r0 = Math.max(0, Math.floor((minY - this.minY) / this.cell));
+        const r1 = Math.min(this.rows - 1, Math.floor((maxY - this.minY) / this.cell));
+        const pos = this.graph!.positions;
+        let n = 0;
+        for (let r = r0; r <= r1; r++) {
+            for (let c = c0; c <= c1; c++) {
+                const cell = r * this.cols + c;
+                for (let k = this.cellStart[cell], end = this.cellStart[cell + 1]; k < end; k++) {
+                    const id = this.items[k];
+                    const x = pos[id * 2], y = pos[id * 2 + 1];
+                    if (x < minX || x > maxX || y < minY || y > maxY) continue;
+                    out[n++] = id;
+                }
+            }
+        }
+        out.subarray(0, n).sort();
+        return n;
+    }
+
+    /**
      * The node whose hit circle contains (x, y), closest center first
      * (lowest id on ties), or null. Hit radii are kept within
      * [minRadius, maxRadius] (world units), like drawn sizes are.

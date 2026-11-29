@@ -16,6 +16,7 @@ import { Camera } from './Camera';
 import { DIM_OPACITY } from '../shaders';
 import { curveControl } from './EdgeCurves';
 import { IconAtlas, type AtlasLevel } from './IconAtlas';
+import { NodeGrid } from '../interaction/SpatialIndex';
 import { parseColor } from '../utils/color';
 import { offsetWithin } from '../utils/dom';
 
@@ -57,6 +58,12 @@ const EDGE_HIGHLIGHTED = 2;
 
 /** Past this many edges changing highlight, re-upload them all instead of patching */
 const MAX_EDGE_FLAG_PATCHES = 1024;
+
+/**
+ * From this many nodes, labels of a graph that isn't moving only look
+ * at the nodes in view (through a spatial grid) instead of all of them
+ */
+const LABEL_GRID_MIN = 2048;
 
 /** Edge edits always patched one run at a time, below this many */
 const MIN_EDGE_PATCHES = 64;
@@ -1288,11 +1295,24 @@ export abstract class BaseRenderer {
         // Labels only appear on nodes at least `threshold` px in radius
         // (edge labels only alongside 16px ones), and on hovered /
         // selected ones: skip everything otherwise
-        let maxSize = 0;
-        for (let id = 0; id < slots; id++) {
-            if (sizes[id] > maxSize && graph.isNodeVisible(id)) maxSize = sizes[id];
+        // (cached until nodes change: moved, resized, added, hidden...)
+        const version = graph.nodesVersion, visibility = graph.visibilityVersion;
+        if (this.labelMaxVersion !== version || this.labelMaxVisibility !== visibility) {
+            let max = 0;
+            for (let id = 0; id < slots; id++) {
+                if (sizes[id] > max && graph.isNodeVisible(id)) max = sizes[id];
+            }
+            this.labelMaxSize = max;
+            this.labelMaxVersion = version;
+            this.labelMaxVisibility = visibility;
         }
+        const maxSize = this.labelMaxSize;
         const maxRadius = nodeRadius(maxSize);
+        // Nodes haven't moved since the last labeled frame (panning,
+        // zooming a static graph): only look at the ones in view
+        const settled = this.labelSeenVersion === version && this.labelSeenVisibility === visibility;
+        this.labelSeenVersion = version;
+        this.labelSeenVisibility = visibility;
         if (maxRadius < Math.min(threshold, 16) && this.hovered < 0 && this.focused < 0 && !this.anySelected) return;
         if (labelOpts?.visibleAtZoom !== undefined && this.camera.getZoom() < labelOpts.visibleAtZoom) return;
         const family = labelOpts?.font ?? DEFAULT_FONT_FAMILY;
@@ -1309,16 +1329,36 @@ export abstract class BaseRenderer {
             this.labelR = new Float64Array(slots * 2);
         }
         const SX = this.labelSX, SY = this.labelSY, R = this.labelR;
-        for (let id = 0; id < slots; id++) {
+        // Which nodes are projected this frame (lazy mode: only those needed)
+        if (this.labelStamp.length < slots) this.labelStamp = new Int32Array(slots * 2);
+        const stamp = this.labelStamp;
+        const frame = ++this.labelFrame;
+        const project = (id: number) => {
             const wx = positions[id * 2];
             const wy = positions[id * 2 + 1];
             SX[id] = (wx * m[0] + wy * m[4] + m[8] + 1) * 0.5 * cw;
             SY[id] = (-(wx * m[1] + wy * m[5] + m[9]) + 1) * 0.5 * ch;
-            // (inline: this runs for every node; same arithmetic as nodeRadius)
+            // (same arithmetic as nodeRadius)
             let r = sizes[id] * nodeScale * 0.01 * camZoomGlobal * cw * 0.5;
             if (r < minR) r = sizes[id] > 0 ? minR : 0;
             else if (r > maxR) r = maxR;
             R[id] = r;
+            stamp[id] = frame;
+        };
+        const lazy = settled && slots >= LABEL_GRID_MIN;
+        let inView: Int32Array | null = null;
+        let inViewCount = 0;
+        if (lazy) {
+            // The nodes whose centers are on screen (± 60 px), from a world-space grid
+            const grid = this.labelGridFor(version, visibility);
+            if (this.labelInView.length < slots) this.labelInView = new Int32Array(slots);
+            inView = this.labelInView;
+            const [x0, y1] = this.camera.screenToWorld(-60 * pr, -60 * pr);
+            const [x1, y0] = this.camera.screenToWorld((cw + 60) * pr, (ch + 60) * pr);
+            inViewCount = grid.inRect(x0, y0, x1, y1, inView);
+            for (let k = 0; k < inViewCount; k++) project(inView[k]);
+        } else {
+            for (let id = 0; id < slots; id++) project(id);
         }
 
         // ---- 2. Edge label candidates ----
@@ -1359,6 +1399,10 @@ export abstract class BaseRenderer {
             if (!graph.isNodeActive(src) || !graph.isNodeActive(tgt)) continue;
             if (graph.hasHidden && !graph.isEdgeVisible(eid)) continue;
 
+            if (lazy) {
+                if (stamp[src] !== frame) project(src);
+                if (stamp[tgt] !== frame) project(tgt);
+            }
             const sx1 = SX[src], sy1 = SY[src], sx2 = SX[tgt], sy2 = SY[tgt];
             let mx = (positions[src * 2] + positions[tgt * 2]) * 0.5;
             let my = (positions[src * 2 + 1] + positions[tgt * 2 + 1]) * 0.5;
@@ -1429,7 +1473,18 @@ export abstract class BaseRenderer {
 
         // ---- 3. Drop labels overlapping any node circle ----
         if (count > 0) {
-            const grid = this.buildNodeGrid(slots, qMinX, qMinY, qMaxX, qMaxY);
+            let near: Int32Array | undefined, nearCount = 0;
+            if (lazy) {
+                // Only nodes whose circles can reach the labels' area
+                const pad = maxRadius;
+                const [x0, y1] = this.camera.screenToWorld((qMinX - pad) * pr, (qMinY - pad) * pr);
+                const [x1, y0] = this.camera.screenToWorld((qMaxX + pad) * pr, (qMaxY + pad) * pr);
+                if (this.labelNear.length < slots) this.labelNear = new Int32Array(slots);
+                near = this.labelNear;
+                nearCount = this.labelGridFor(version, visibility).inRect(x0, y0, x1, y1, near);
+                for (let k = 0; k < nearCount; k++) if (stamp[near[k]] !== frame) project(near[k]);
+            }
+            const grid = this.buildNodeGrid(slots, qMinX, qMinY, qMaxX, qMaxY, near, nearCount);
 
             lctx.fillStyle = typeof edgeLabels === 'object' && edgeLabels.color !== undefined
                 ? cssColor(edgeLabels.color) : 'rgba(160,155,175,0.85)';
@@ -1470,7 +1525,9 @@ export abstract class BaseRenderer {
         const haloSetting = labelOpts?.halo ?? below;
         const halo = haloSetting === false ? null
             : haloSetting === true ? this.backgroundCSS(0.85) : cssColor(haloSetting);
-        for (let id = 0; id < slots; id++) {
+        const labeled = lazy ? inViewCount : slots;
+        for (let k = 0; k < labeled; k++) {
+            const id = lazy ? inView![k] : k;
             const nodeScreenR = R[id];
             const priority = id < flags.length && (flags[id] & (NODE_SELECTED | NODE_HOVERED | NODE_FOCUSED)) !== 0;
             if ((nodeScreenR < threshold && !priority) || !graph.isNodeVisible(id)) continue;
@@ -1631,6 +1688,30 @@ export abstract class BaseRenderer {
         }
     }
 
+    // Label pass state: max node size (cached), lazy projection
+    protected labelMaxSize = 0;
+    protected labelMaxVersion = -1;
+    protected labelMaxVisibility = -1;
+    protected labelSeenVersion = -1;
+    protected labelSeenVisibility = -1;
+    protected labelStamp: Int32Array = new Int32Array(0);
+    protected labelFrame = 0;
+    protected labelInView: Int32Array = new Int32Array(0);
+    protected labelNear: Int32Array = new Int32Array(0);
+    protected labelGrid = new NodeGrid();
+    protected labelGridVersion = -1;
+    protected labelGridVisibility = -1;
+
+    /** The world-space grid of the (visible) nodes, rebuilt when they changed */
+    protected labelGridFor(version: number, visibility: number): NodeGrid {
+        if (this.labelGridVersion !== version || this.labelGridVisibility !== visibility) {
+            this.labelGrid.build(this.graph, this.nodeScale * 0.01);
+            this.labelGridVersion = version;
+            this.labelGridVisibility = visibility;
+        }
+        return this.labelGrid;
+    }
+
     // Reused grid storage (cell → node list, CSR layout)
     protected gridIds: Int32Array = new Int32Array(0);
     protected gridStart: Int32Array = new Int32Array(0);
@@ -1643,7 +1724,10 @@ export abstract class BaseRenderer {
      * Cells are sized by both node density and node size, so every
      * node only lands in a few cells.
      */
-    protected buildNodeGrid(slots: number, minX: number, minY: number, maxX: number, maxY: number) {
+    protected buildNodeGrid(
+        slots: number, minX: number, minY: number, maxX: number, maxY: number,
+        candidates?: Int32Array, candidateCount: number = 0,
+    ) {
         const SX = this.labelSX, SY = this.labelSY, R = this.labelR;
         const graph = this.graph;
 
@@ -1652,7 +1736,9 @@ export abstract class BaseRenderer {
         const ids = this.gridIds;
         let n = 0;
         let sumR = 0;
-        for (let id = 0; id < slots; id++) {
+        const count = candidates ? candidateCount : slots;
+        for (let k = 0; k < count; k++) {
+            const id = candidates ? candidates[k] : k;
             const r = R[id];
             if (r <= 0) continue;
             if (SX[id] + r < minX || SX[id] - r > maxX || SY[id] + r < minY || SY[id] - r > maxY) continue;

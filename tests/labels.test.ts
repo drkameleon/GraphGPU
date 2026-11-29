@@ -368,3 +368,27 @@ describe('Label options', () => {
         renderer.destroy();
     });
 });
+
+describe('Label overlay on big graphs', () => {
+    it('draws the same labels looking only at the nodes in view (static graph)', async () => {
+        const { graph, renderer } = await scene(6000, 9000, 11, 6);
+        const camera = renderer.getCamera();
+        const labelsAt = (x: number, y: number, zoom: number, full: boolean) => {
+            camera.setPosition(x, y);
+            camera.setZoom(zoom);
+            if (full) graph.dirtyNodes = true; // nodes "changed": the full pass
+            drawn = [];
+            renderer.renderFrame(16);
+            return drawn.map((d) => JSON.stringify(d)).sort();
+        };
+        renderer.renderFrame(0);
+        for (const [x, y, zoom] of [[0.3, -0.2, 4], [-0.5, 0.5, 8], [0, 0, 2]]) {
+            labelsAt(x, y, zoom, false); // settle
+            const lazy = labelsAt(x, y, zoom, false);
+            const full = labelsAt(x, y, zoom, true);
+            expect(lazy.length).toBeGreaterThan(5);
+            expect(lazy).toEqual(full);
+        }
+        renderer.destroy();
+    });
+});
