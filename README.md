@@ -119,6 +119,8 @@ new GraphGPU({
         pan?, zoom?, zoomRange?, dragNodes?, hover?, selection?, multiSelect?, lasso?,
         hoverRing?,             // a subtle ring around the hovered node
         highlightNeighbors?,    // hover (or select) a node: it, its edges and neighbors stand out, the rest fades
+        keyboard?,              // keyboard navigation (default: on, see below)
+        ariaLabel?: string,     // the canvas's accessible name (default: 'Graph')
     },
     labels?: {
         enabled?: boolean,      // default: true
@@ -267,6 +269,21 @@ Camera moves take `{ animate: ms }` (or `true`: 400 ms) to get there smoothly (e
 | `off(event, handler)` | Remove listener |
 
 Dragging a node of a multi-selection drags the whole selection, keeping its arrangement (all of it pinned while dragging, so running layouts don't pull it apart; nodes pinned with `pinNode()` stay pinned).
+
+#### Keyboard & accessibility
+
+The canvas is focusable (`role="application"`, `aria-label`), and a polite live region announces the focused node and selection changes:
+
+| Key | Does |
+|-----|------|
+| Arrows | Pan; once a node has focus, move the focus to the nearest node that way (Shift: pan) |
+| Tab / Shift+Tab | Next / previous node (starting from the one nearest the middle); past the ends, focus leaves the canvas |
+| Enter / Space | Select the focused node (Shift / Cmd / Ctrl: add to the selection) |
+| Esc | Drop the focus, then the selection |
+| `+` / `-` / `0` | Zoom in / out / fit the view |
+| Cmd / Ctrl+A | Select all |
+
+`node:focus` reports focus changes; `setKeyboardFocus(id)` / `getKeyboardFocus()` from code. Cmd / Ctrl+click adds to the selection like Shift+click. With `prefers-reduced-motion`, animated layouts and camera moves jump instead.
 
 #### Events
 

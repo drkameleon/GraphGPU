@@ -19,6 +19,7 @@ const NODE_SELECTED: u32 = 1u;
 const NODE_HIDDEN: u32 = 2u;
 const NODE_HOVERED: u32 = 4u;
 const NODE_HIGHLIGHTED: u32 = 8u;
+const NODE_FOCUSED: u32 = 16u;
 
 const DIM_OPACITY: f32 = ${DIM_OPACITY};
 
@@ -140,6 +141,7 @@ fn vs_node(
   }
   let selected = (flags & NODE_SELECTED) != 0u;
   let hovered = (flags & NODE_HOVERED) != 0u;
+  let focused = (flags & NODE_FOCUSED) != 0u;
   let q = QUAD[vi];
   let cameraZoom = getCameraZoom();
 
@@ -147,7 +149,7 @@ fn vs_node(
   let worldSize = nodeRadius(size);
 
   // Halo expansion when selected or hovered (thin outline)
-  let expand = select(1.0, 1.15, selected || hovered);
+  let expand = select(1.0, 1.15, selected || hovered || focused);
   let finalWorldSize = worldSize * expand;
 
   let projected = applyCamera(center);
@@ -164,7 +166,8 @@ fn vs_node(
     out.color.a = color.a * DIM_OPACITY;
   }
   out.uv = q;
-  out.ring = select(select(0.0, 0.6, hovered), 0.95, selected);
+  // Ring strength: selected, keyboard focus, hover
+  out.ring = select(select(select(0.0, 0.6, hovered), 0.8, focused), 0.95, selected);
   out.expand = expand;
   out.style = style.x;
   out.borderColor = unpack4x8unorm(style.y);

@@ -41,6 +41,7 @@ const NODE_SELECTED = 1;
 const NODE_HIDDEN = 2;
 const NODE_HOVERED = 4;
 const NODE_HIGHLIGHTED = 8;
+const NODE_FOCUSED = 16;
 
 /**
  * Edge instances: [src | lane << 26, tgt, color (alpha byte: flags), style]
@@ -276,6 +277,7 @@ export abstract class BaseRenderer {
         this.highlightedNodes = new Set(from.highlightedNodes);
         this.highlightedEdges = new Set(from.highlightedEdges);
         this.hovered = from.hovered;
+        this.focused = from.focused;
         this.allFlagsChanged();
     }
 
@@ -1006,6 +1008,16 @@ export abstract class BaseRenderer {
         if (slot >= 0) this.setFlag(slot, NODE_HOVERED, true);
     }
 
+    protected focused: number = -1;
+
+    /** A (stronger) ring around the node with keyboard focus; -1: none */
+    setFocused(slot: number): void {
+        if (slot === this.focused) return;
+        if (this.focused >= 0) this.setFlag(this.focused, NODE_FOCUSED, false);
+        this.focused = slot;
+        if (slot >= 0) this.setFlag(slot, NODE_FOCUSED, true);
+    }
+
     protected highlightedNodes = new Set<number>();
     protected highlightedEdges = new Set<number>();
 
@@ -1038,6 +1050,7 @@ export abstract class BaseRenderer {
     forget(type: 'node' | 'edge', slot: number): void {
         if (type === 'node') {
             if (this.hovered === slot) this.setHovered(-1);
+            if (this.focused === slot) this.setFocused(-1);
             if (this.highlightedNodes.delete(slot)) this.setFlag(slot, NODE_HIGHLIGHTED, false);
         } else {
             this.highlightedEdges.delete(slot);
@@ -1280,7 +1293,7 @@ export abstract class BaseRenderer {
             if (sizes[id] > maxSize && graph.isNodeVisible(id)) maxSize = sizes[id];
         }
         const maxRadius = nodeRadius(maxSize);
-        if (maxRadius < Math.min(threshold, 16) && this.hovered < 0 && !this.anySelected) return;
+        if (maxRadius < Math.min(threshold, 16) && this.hovered < 0 && this.focused < 0 && !this.anySelected) return;
         if (labelOpts?.visibleAtZoom !== undefined && this.camera.getZoom() < labelOpts.visibleAtZoom) return;
         const family = labelOpts?.font ?? DEFAULT_FONT_FAMILY;
 
@@ -1457,7 +1470,7 @@ export abstract class BaseRenderer {
             : haloSetting === true ? this.backgroundCSS(0.85) : cssColor(haloSetting);
         for (let id = 0; id < slots; id++) {
             const nodeScreenR = R[id];
-            const priority = id < flags.length && (flags[id] & (NODE_SELECTED | NODE_HOVERED)) !== 0;
+            const priority = id < flags.length && (flags[id] & (NODE_SELECTED | NODE_HOVERED | NODE_FOCUSED)) !== 0;
             if ((nodeScreenR < threshold && !priority) || !graph.isNodeVisible(id)) continue;
             const sx = SX[id], sy = SY[id];
             if (sx < -60 || sx > cw + 60 || sy < -60 || sy > ch + 60) continue;

@@ -87,6 +87,7 @@ const uint NODE_SELECTED = 1u;
 const uint NODE_HIDDEN = 2u;
 const uint NODE_HOVERED = 4u;
 const uint NODE_HIGHLIGHTED = 8u;
+const uint NODE_FOCUSED = 16u;
 
 uniform float u_pixelRatio;   // device px per CSS px (border widths are CSS px)
 
@@ -117,17 +118,19 @@ void main() {
   }
   bool selected = (a_flags & NODE_SELECTED) != 0u;
   bool hovered = (a_flags & NODE_HOVERED) != 0u;
+  bool focused = (a_flags & NODE_FOCUSED) != 0u;
   vec2 q = QUAD[gl_VertexID];
   float cameraZoom = length(u_col0.xy);
   float worldSize = nodeRadius(nodeSize(id));
-  float expand = (selected || hovered) ? 1.15 : 1.0;
+  float expand = (selected || hovered || focused) ? 1.15 : 1.0;
   float finalWorldSize = worldSize * expand;
   vec2 ndcSize = vec2(finalWorldSize * cameraZoom, finalWorldSize * cameraZoom * (u_viewport.x / u_viewport.y));
   gl_Position = vec4(applyCamera(nodePosition(id)) + q * ndcSize, 0.0, 1.0);
   v_color = a_color;
   if (u_dim > 0.5 && (a_flags & NODE_HIGHLIGHTED) == 0u) v_color.a = a_color.a * DIM_OPACITY;
   v_uv = q;
-  v_ring = selected ? 0.95 : (hovered ? 0.6 : 0.0);
+  // Ring strength: selected, keyboard focus, hover
+  v_ring = selected ? 0.95 : (focused ? 0.8 : (hovered ? 0.6 : 0.0));
   v_expand = expand;
   // Border width (CSS px) in node radii
   uint field = (a_style.x >> 3u) & 0x1FFFu;

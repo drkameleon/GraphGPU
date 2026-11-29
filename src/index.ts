@@ -48,6 +48,11 @@ export interface ViewOptions {
     animate?: boolean | number;
 }
 
+/** The user asked for less motion: animations jump instead */
+function reducedMotion(): boolean {
+    return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 /** Ease in-out cubic */
 const easeInOut = (p: number) => p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
 
@@ -233,6 +238,13 @@ export class GraphGPU {
         for (const type of ['node:select', 'node:deselect'] as const) {
             this.controls.on(type, () => this.autoHighlight());
         }
+
+        // Keyboard focus ring; 0 fits the view; announcements name nodes by their label
+        this.controls.on('node:focus', (e) => {
+            const node = e.target as Node | null;
+            this.renderer.setFocused(node ? node.id % SLOT_SPAN : -1);
+        });
+        this.controls.onFit = () => void this.fitView(0.1, undefined, { animate: true });
 
         // The user takes the camera over: an animated move stops
         this.controls.on('canvas:pan', () => this.stopCamera());
@@ -1062,7 +1074,7 @@ export class GraphGPU {
      */
     private moveCamera(apply: () => void, opts?: ViewOptions): Promise<void> {
         this.stopCamera();
-        const duration = opts?.animate === true ? DEFAULT_CAMERA_MS : Number(opts?.animate ?? 0);
+        const duration = reducedMotion() ? 0 : opts?.animate === true ? DEFAULT_CAMERA_MS : Number(opts?.animate ?? 0);
         const from = this.camera.getState();
         apply();
         if (!(duration > 0)) return Promise.resolve();
@@ -1128,7 +1140,7 @@ export class GraphGPU {
     ): Promise<void> {
         this.autoLayoutPending = false;
         this.stopLayout();
-        const duration = opts?.animate === true ? DEFAULT_TRANSITION_MS : Number(opts?.animate ?? 0);
+        const duration = reducedMotion() ? 0 : opts?.animate === true ? DEFAULT_TRANSITION_MS : Number(opts?.animate ?? 0);
         const from = duration > 0 ? this.graph.positions.slice(0, this.graph.nodeSlots * 2) : null;
         // Default spacing: 1.5× the biggest node's diameter, so nodes never overlap
         let maxSize = 0;
@@ -1581,6 +1593,17 @@ export class GraphGPU {
             if (slot >= 0) slots.push(slot);
         }
         return slots;
+    }
+
+    /** Give a node keyboard focus (a ring; arrow keys move it), or none (null) */
+    setKeyboardFocus(id: NodeRef | null): void {
+        this.controls.setFocus(id === null ? null : this.slotOfNode(id) >= 0 ? this.slotOfNode(id) : null);
+    }
+
+    /** The node with keyboard focus, if any */
+    getKeyboardFocus(): NodeId | null {
+        const slot = this.controls.getFocusedNode();
+        return slot === null ? null : this.graph.nodeHandle(slot);
     }
 
     /**
