@@ -69,7 +69,7 @@ struct FrameUniforms {
   atlasRows: f32,    // icon atlas height, in cells
   pixelRatio: f32,   // device px per CSS px (border widths are CSS px)
   culled: f32,       // 1: instances are the culling pass's list of visible ids
-  _pad1: f32,
+  pickScale: f32,    // picking: hit circles this much bigger (0: drawing)
   _pad2: f32,
 };
 
@@ -95,6 +95,7 @@ struct VSOut {
   @location(4) @interpolate(flat) style: u32,        // shape | border | icon (see Renderer)
   @location(5) @interpolate(flat) borderColor: vec4f,
   @location(6) @interpolate(flat) borderUv: f32,     // border width, in node radii
+  @location(7) @interpolate(flat) pickId: u32,       // picking: node id + 1
 };
 
 var<private> QUAD: array<vec2f, 6> = array<vec2f, 6>(
@@ -147,6 +148,7 @@ fn vs_node(
     out.style = 0u;
     out.borderColor = vec4f(0.0);
     out.borderUv = 0.0;
+    out.pickId = 0u;
     return out;
   }
   let selected = (flags & NODE_SELECTED) != 0u;
@@ -158,8 +160,9 @@ fn vs_node(
   // World-space sizing
   let worldSize = nodeRadius(size);
 
-  // Halo expansion when selected or hovered (thin outline)
-  let expand = select(1.0, 1.15, selected || hovered || focused);
+  // Halo expansion when selected or hovered (thin outline); picking:
+  // the hit circle (bigger, like CPU picking's)
+  let expand = select(1.0, 1.15, selected || hovered || focused) * select(1.0, frame.pickScale, frame.pickScale > 0.0);
   let finalWorldSize = worldSize * expand;
 
   let projected = applyCamera(center);
@@ -184,7 +187,16 @@ fn vs_node(
   // Border width (CSS px) in node radii
   let radiusPx = worldSize * frame.camera.col1.y * frame.viewport.y * 0.5;
   out.borderUv = borderWidthPx(style.x, frame.pixelRatio) / max(radiusPx, 1e-6);
+  out.pickId = id + 1u;
   return out;
+}
+
+/** Picking: the node's id (+ 1) wherever its shape (or hit circle) covers */
+@fragment
+fn fs_node_pick(in: VSOut) -> @location(0) u32 {
+  let p = in.uv * in.expand;
+  if (shapeDistance(p, in.style & 7u) > in.expand) { discard; }
+  return in.pickId;
 }
 
 @fragment
@@ -290,7 +302,7 @@ struct FrameUniforms {
   minNodePx: f32,   // node on-screen radius limits, device px (0: none)
   maxNodePx: f32,
   culled: f32,      // 1: instances are the culling pass's list of visible ones
-  _pad5: f32,
+  pickSlack: f32,   // picking: lines this many px wider each side (0: drawing)
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -342,7 +354,11 @@ struct VSOut {
   @location(3) @interpolate(flat) halfWidth: f32,     // line half-width, in pixels
   @location(4) along: f32,                            // distance from the source, in pixels (dashes)
   @location(5) @interpolate(flat) dash: u32,          // dash pattern (0: solid)
+  @location(6) @interpolate(flat) pickId: u32,        // picking: what this is (see edgePickId)
 };
+
+// Picking: 1 << 31 | edge slot + 1 (straight), 1 << 30 | curve list entry + 1
+var<private> edgePickId: u32;
 
 fn applyCamera(pos: vec2f) -> vec2f {
   let cam = frame.camera;
@@ -378,6 +394,7 @@ fn hidden(color: vec3f) -> VSOut {
   out.halfWidth = 0.0;
   out.along = 0.0;
   out.dash = 0u;
+  out.pickId = 0u;
   return out;
 }
 
@@ -397,7 +414,7 @@ fn halfWidthPx(selected: bool) -> f32 {
   if (selected) {
     w = w * 2.0 + 1.0;
   }
-  return w;
+  return w + frame.pickSlack;
 }
 
 /**
@@ -429,6 +446,7 @@ fn lineVertex(p: vec2f, dir: vec2f, s: f32, color: vec4f, along: f32) -> VSOut {
   out.halfWidth = halfWidth;
   out.along = along;
   out.dash = (edgeStyle >> 24u) & 0xFu;
+  out.pickId = edgePickId;
   return out;
 }
 
@@ -470,6 +488,7 @@ fn arrowVertex(base: vec2f, tip: vec2f, corner: u32, color: vec4f) -> VSOut {
   out.halfWidth = 1e4;
   out.along = 0.0;
   out.dash = 0u;  // arrowheads are solid
+  out.pickId = edgePickId;
   return out;
 }
 
@@ -479,9 +498,11 @@ fn arrowVertex(base: vec2f, tip: vec2f, corner: u32, color: vec4f) -> VSOut {
 var<private> ET: array<f32, 6> = array<f32, 6>(0.0, 1.0, 0.0, 0.0, 1.0, 1.0);
 var<private> ES: array<f32, 6> = array<f32, 6>(-1.0, -1.0, 1.0, 1.0, -1.0, 1.0);
 
-/** Instance i: entry i, or (culled) the i-th visible one */
-fn instanceAt(ii: u32) -> vec4u {
-  return instances[select(ii, visible[ii], frame.culled > 0.5)];
+/** Instance i: entry i, or (culled) the i-th visible one; sets edgePickId */
+fn instanceAt(ii: u32, kind: u32) -> vec4u {
+  let index = select(ii, visible[ii], frame.culled > 0.5);
+  edgePickId = kind | (index + 1u);
+  return instances[index];
 }
 
 @vertex
@@ -489,7 +510,7 @@ fn vs_edge(
   @builtin(vertex_index) vi: u32,
   @builtin(instance_index) ii: u32,
 ) -> VSOut {
-  let instance = instanceAt(ii);
+  let instance = instanceAt(ii, 1u << 31u);
   let ends = instance.xy;
   let packedColor = unpack4x8unorm(instance.z);
   edgeStyle = instance.w;
@@ -534,7 +555,7 @@ fn vs_curve(
   @builtin(vertex_index) vi: u32,
   @builtin(instance_index) ii: u32,
 ) -> VSOut {
-  let instance = instanceAt(ii);
+  let instance = instanceAt(ii, 1u << 30u);
   let ends = instance.xy;
   let packedColor = unpack4x8unorm(instance.z);
   let style = instance.w;
@@ -614,6 +635,13 @@ fn dashCoverage(dash: u32, along: f32, halfWidth: f32) -> f32 {
   let a = clamp(min(x - on.x, on.y - x) + 0.5, 0.0, 1.0);
   let b = select(0.0, clamp(min(x - on.z, on.w - x) + 0.5, 0.0, 1.0), on.w > 0.0);
   return max(a, b);
+}
+
+/** Picking: what's here, where the (widened) line covers at least half the pixel */
+@fragment
+fn fs_edge_pick(in: VSOut) -> @location(0) u32 {
+  if (clamp(in.halfWidth + 0.5 - abs(in.vEdge), 0.0, 1.0) < 0.5) { discard; }
+  return in.pickId;
 }
 
 @fragment

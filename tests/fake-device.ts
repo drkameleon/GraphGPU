@@ -186,6 +186,7 @@ export function fakeDevice(limits?: Record<string, number>, features: Iterable<s
                 resolveQuerySet(_set: unknown, _first: number, _count: number, dst: FakeBuffer, offset: number) {
                     cmd.copies.push(() => new BigUint64Array(dst.data, offset, 2).set([1_000_000n, 1_000_000n + BigInt(gpu.passNanoseconds)]));
                 },
+                copyTextureToBuffer() { /* the fake target holds nothing: reads back 0 */ },
                 copyBufferToBuffer(src: FakeBuffer, so: number, dst: FakeBuffer, d: number, size: number) {
                     if (so + size > src.size || d + size > dst.size) {
                         gpu.errors.push(`copy of ${size} bytes out of range`);
