@@ -1106,6 +1106,14 @@ export class GraphGPU {
     }
 
     /**
+     * Show or hide arrowheads at the target end of edges (their tip on
+     * the target node's circle).
+     */
+    setArrows(enabled: boolean): void {
+        this.renderer.setArrows(enabled);
+    }
+
+    /**
      * Change edge opacity at runtime.
      */
     setEdgeOpacity(opacity: number): void {

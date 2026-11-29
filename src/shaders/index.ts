@@ -148,7 +148,7 @@ struct FrameUniforms {
   edgeOpacity: f32,
   nodeScale: f32,
   edgeWidth: f32,   // fixed width in device pixels, 0 = scale with nodes
-  _pad1: f32,
+  arrows: f32,      // 1 = arrowheads at the target end
   _pad2: f32,
   _pad3: f32,
 };
@@ -241,6 +241,46 @@ fn lineVertex(p: vec2f, dir: vec2f, s: f32, color: vec4f) -> VSOut {
   return out;
 }
 
+// ── Arrowheads ──
+// Drawn as 3 more vertices per instance (only when on), the tip on
+// the target node's circle. The line stops under the arrowhead, so
+// see-through lines don't show through it.
+
+/** Arrowhead length and half-width in pixels, for a line half-width */
+fn arrowLengthPx(halfWidth: f32) -> f32 { return 6.0 + halfWidth * 4.0; }
+fn arrowHalfPx(halfWidth: f32) -> f32 { return 3.0 + halfWidth * 2.0; }
+
+/** Clip space → square screen space (aspect-corrected; 1 unit = viewport.y / 2 px) */
+fn toSquare(p: vec2f) -> vec2f { return vec2f(p.x * frame.viewport.x / frame.viewport.y, p.y); }
+fn fromSquare(p: vec2f) -> vec2f { return vec2f(p.x * frame.viewport.y / frame.viewport.x, p.y); }
+
+/** Corner (0: tip, 1, 2: base) of an arrowhead from base to tip, in clip space */
+fn arrowVertex(base: vec2f, tip: vec2f, corner: u32, color: vec4f) -> VSOut {
+  let selected = color.a < 0.9;
+  let halfWidth = halfWidthPx(selected);
+  let pxPerUnit = frame.viewport.y * 0.5;
+  let sb = toSquare(base);
+  let st = toSquare(tip);
+  let d = st - sb;
+  let len = length(d);
+  if (len < 1e-7) {
+    return hidden(color.rgb);
+  }
+  let fwd = d / len;
+  let perp = vec2f(-fwd.y, fwd.x) * (arrowHalfPx(halfWidth) / pxPerUnit);
+  var p = st;
+  if (corner == 1u) { p = sb + perp; }
+  if (corner == 2u) { p = sb - perp; }
+  var out: VSOut;
+  out.position = vec4f(fromSquare(p), 0.0, 1.0);
+  out.alpha = select(frame.edgeOpacity, 1.0, selected);
+  // Solid inside (the edges of the triangle are antialiased by MSAA)
+  out.vEdge = 0.0;
+  out.color = color.rgb;
+  out.halfWidth = 1e4;
+  return out;
+}
+
 // Per-vertex data for edge quad (6 verts = 2 tris)
 // t: position along edge (0=source, 1=target)
 // s: perpendicular offset (-1=left, +1=right)
@@ -262,7 +302,28 @@ fn vs_edge(
 
   let srcProj = applyCamera(positions[src]);
   let tgtProj = applyCamera(positions[ends.y]);
-  return lineVertex(mix(srcProj, tgtProj, ET[vi]), tgtProj - srcProj, ES[vi], packedColor);
+  if (frame.arrows < 0.5) {
+    return lineVertex(mix(srcProj, tgtProj, ET[vi]), tgtProj - srcProj, ES[vi], packedColor);
+  }
+
+  // Arrowhead: tip on the target's circle, the line ending under it
+  let ss = toSquare(srcProj);
+  let st = toSquare(tgtProj);
+  let len = length(st - ss);
+  if (len < 1e-7) {
+    return hidden(packedColor.rgb);
+  }
+  let fwd = (st - ss) / len;
+  // Node radius: world size × zoom (square units are clip y units)
+  let targetR = sizes[ends.y] * frame.nodeScale * 0.01 * frame.camera.col1.y;
+  let arrowLen = arrowLengthPx(halfWidthPx(packedColor.a < 0.9)) / (frame.viewport.y * 0.5);
+  let tip = st - fwd * targetR;
+  let base = tip - fwd * arrowLen;
+  if (vi >= 6u) {
+    return arrowVertex(fromSquare(base), fromSquare(tip), vi - 6u, packedColor);
+  }
+  let lineEnd = fromSquare(base + fwd * arrowLen * 0.2);
+  return lineVertex(mix(srcProj, lineEnd, ET[vi]), tgtProj - srcProj, ES[vi], packedColor);
 }
 
 @vertex
@@ -278,18 +339,46 @@ fn vs_curve(
   let lane = ends.x >> 26u;
   let tgt = ends.y;
 
+  // With arrowheads, the line stops under the arrowhead: [0, tLine]
+  var tLine = 1.0;
+  var tTip = 1.0;
+  var tBase = 1.0;
+  if (frame.arrows > 0.5) {
+    // Curve speed at the end (world units per unit of t): close enough
+    // to constant over the arrowhead's length
+    let speed = max(length(curveAt(src, tgt, lane, 1.0).dir), 1e-9);
+    let zoom = frame.camera.col1.y;
+    let baseWidth = frame.nodeScale * 0.01;
+    let arrowLen = arrowLengthPx(halfWidthPx(packedColor.a < 0.9)) / (frame.viewport.y * 0.5) / zoom;
+    // Bezier curves end at the target's center; loops on its circle already
+    let targetR = select(sizes[tgt] * baseWidth, 0.0, src == tgt);
+    tTip = clamp(1.0 - targetR / speed, 0.0, 1.0);
+    tBase = clamp(tTip - arrowLen / speed, 0.0, 1.0);
+    tLine = tBase + (tTip - tBase) * 0.2;
+  }
+
+  let segments = CURVE_SEGMENTS * 6u;
+  if (vi >= segments) {
+    let tip = applyCamera(curveAt(src, tgt, lane, tTip).pos);
+    let base = applyCamera(curveAt(src, tgt, lane, tBase).pos);
+    return arrowVertex(base, tip, vi - segments, packedColor);
+  }
+
   // Quad per segment; neighbors share their vertices exactly (same t,
   // same tangent), so segments join without gaps or overlaps
   let corner = vi % 6u;
-  let t = (f32(vi / 6u) + ET[corner]) / f32(CURVE_SEGMENTS);
-  var c: CurvePoint;
+  let t = (f32(vi / 6u) + ET[corner]) / f32(CURVE_SEGMENTS) * tLine;
+  let c = curveAt(src, tgt, lane, t);
+  return lineVertex(applyCamera(c.pos), cameraDir(c.dir), ES[corner], packedColor);
+}
+
+/** Point and tangent at t along a curved edge or self-loop (world space) */
+fn curveAt(src: u32, tgt: u32, lane: u32, t: f32) -> CurvePoint {
   if (src == tgt) {
     let baseWidth = frame.nodeScale * 0.01;
-    c = loopAt(positions[src], sizes[src] * baseWidth, baseWidth, lane, t);
-  } else {
-    c = bezierAt(positions[src], positions[tgt], src, tgt, lane, t);
+    return loopAt(positions[src], sizes[src] * baseWidth, baseWidth, lane, t);
   }
-  return lineVertex(applyCamera(c.pos), cameraDir(c.dir), ES[corner], packedColor);
+  return bezierAt(positions[src], positions[tgt], src, tgt, lane, t);
 }
 
 @fragment
