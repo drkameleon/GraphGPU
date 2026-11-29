@@ -10,7 +10,7 @@
 // draw.
 // ============================================================
 
-import type { GraphGPUOptions, GraphGPUError, RenderStats, ColorInput } from '../types';
+import type { GraphGPUOptions, GraphGPUError, RenderStats, ColorInput, Node, LabelOptions } from '../types';
 import type { Graph } from './Graph';
 import { Camera } from './Camera';
 import { DIM_OPACITY } from '../shaders';
@@ -271,6 +271,7 @@ export abstract class BaseRenderer {
         this.labelsVisible = from.labelsVisible;
         this.backgroundColor = from.backgroundColor;
         this.nodeFlags = from.nodeFlags.slice();
+        this.selectedCount = from.selectedCount;
         this.selectedEdges = new Set(from.selectedEdges);
         this.highlightedNodes = new Set(from.highlightedNodes);
         this.highlightedEdges = new Set(from.highlightedEdges);
@@ -942,6 +943,15 @@ export abstract class BaseRenderer {
         this.edgeOpacity = opacity;
     }
 
+    /** Change label options (merged into the current ones) */
+    setLabelOptions(options: LabelOptions): void {
+        this.invalidate();
+        this.options = { ...this.options, labels: { ...this.options.labels, ...options } };
+        if (options.color !== undefined) {
+            this.labelColor = typeof options.color === 'string' ? options.color : rgbaCSS(parseColor(options.color));
+        }
+    }
+
     /** Show or hide all labels (node + edge) */
     setLabelsVisible(visible: boolean): void {
         this.invalidate();
@@ -968,6 +978,7 @@ export abstract class BaseRenderer {
         const flags = this.nodeFlags;
         const next = on ? flags[slot] | flag : flags[slot] & ~flag;
         if (next === flags[slot]) return;
+        if (flag === NODE_SELECTED) this.selectedCount += on ? 1 : -1;
         flags[slot] = next;
         if (slot < this.flagsFrom) this.flagsFrom = slot;
         if (slot + 1 > this.flagsTo) this.flagsTo = slot + 1;
@@ -1108,6 +1119,7 @@ export abstract class BaseRenderer {
     clearSelection(): void {
         const flags = this.nodeFlags;
         for (let i = 0; i < flags.length; i++) flags[i] &= ~NODE_SELECTED;
+        this.selectedCount = 0;
         this.allFlagsChanged();
     }
 
@@ -1256,14 +1268,19 @@ export abstract class BaseRenderer {
         const nodeRadius = (size: number) => size <= 0 ? 0
             : Math.min(maxR, Math.max(minR, size * nodeScale * 0.01 * camZoomGlobal * cw * 0.5));
 
-        // Labels only appear on nodes at least 16px in radius (and
-        // edge labels only alongside them): skip everything otherwise
+        const labelOpts = this.options.labels;
+        const below = labelOpts?.position === 'below';
+        const threshold = labelOpts?.minNodeRadius ?? (below ? 4 : 16);
+
+        // Labels only appear on nodes at least `threshold` px in radius
+        // (edge labels only alongside 16px ones), and on hovered /
+        // selected ones: skip everything otherwise
         let maxSize = 0;
         for (let id = 0; id < slots; id++) {
             if (sizes[id] > maxSize && graph.isNodeVisible(id)) maxSize = sizes[id];
         }
-        if (nodeRadius(maxSize) < 16) return;
-        const labelOpts = this.options.labels;
+        const maxRadius = nodeRadius(maxSize);
+        if (maxRadius < Math.min(threshold, 16) && this.hovered < 0 && !this.anySelected) return;
         if (labelOpts?.visibleAtZoom !== undefined && this.camera.getZoom() < labelOpts.visibleAtZoom) return;
         const family = labelOpts?.font ?? DEFAULT_FONT_FAMILY;
 
@@ -1310,12 +1327,19 @@ export abstract class BaseRenderer {
         let lastFontSize = -1;
         let font = '';
 
-        for (let eid = 0; eid < edgeSlots; eid++) {
+        const edgeLabels = labelOpts?.edges ?? true;
+        const edgeProperty = typeof edgeLabels === 'object' ? edgeLabels.property : undefined;
+        for (let eid = 0; eid < edgeSlots && edgeLabels !== false && maxRadius >= 16; eid++) {
             let tag = graph.getEdgeTag(eid);
             if (!tag) continue; // removed, or untagged
             if (this.edgeCaption) {
                 tag = this.edgeCaption(eid) ?? tag;
                 if (!tag) continue;
+            }
+            if (edgeProperty !== undefined) {
+                const value = graph.getEdgeProperties(eid)?.[edgeProperty];
+                if (value === undefined || value === null || value === '') continue;
+                tag = String(value);
             }
             const src = edgeIndices[eid * 2];
             const tgt = edgeIndices[eid * 2 + 1];
@@ -1394,7 +1418,8 @@ export abstract class BaseRenderer {
         if (count > 0) {
             const grid = this.buildNodeGrid(slots, qMinX, qMinY, qMaxX, qMaxY);
 
-            lctx.fillStyle = 'rgba(160,155,175,0.85)';
+            lctx.fillStyle = typeof edgeLabels === 'object' && edgeLabels.color !== undefined
+                ? cssColor(edgeLabels.color) : 'rgba(160,155,175,0.85)';
             for (let i = 0; i < count; i++) {
                 const c = i * 8;
                 let overlaps = false;
@@ -1418,25 +1443,32 @@ export abstract class BaseRenderer {
         }
 
         // ---- 4b. Node labels (on top of edge labels) ----
+        // Inside nodes, drawn as they come (they can't overlap each other
+        // more than their nodes do); below nodes (or hovered / selected
+        // nodes too small for an inside label) collected, then placed
+        // without overlapping, hovered / selected ones first.
         const colors = graph.colors;
+        const flags = this.nodeFlags;
+        const format = labelOpts?.format;
+        const outside: number[] = [];
+        const outsideFirst: number[] = [];
+        const haloSetting = labelOpts?.halo ?? below;
+        const halo = haloSetting === false ? null
+            : haloSetting === true ? this.backgroundCSS(0.85) : cssColor(haloSetting);
         for (let id = 0; id < slots; id++) {
             const nodeScreenR = R[id];
-            if (nodeScreenR < 16 || !graph.isNodeVisible(id)) continue;
+            const priority = id < flags.length && (flags[id] & (NODE_SELECTED | NODE_HOVERED)) !== 0;
+            if ((nodeScreenR < threshold && !priority) || !graph.isNodeVisible(id)) continue;
             const sx = SX[id], sy = SY[id];
             if (sx < -60 || sx > cw + 60 || sy < -60 || sy > ch + 60) continue;
 
-            const props = graph.getNodeProperties(id)!;
-            const caption = this.nodeCaption?.(id);
-            const value = caption !== undefined ? caption
-                : labelOpts?.property !== undefined
-                    ? props[labelOpts.property]
-                    : props.name ?? props.title ?? graph.getNodeTag(id);
-            if (value === undefined || value === null || value === '') continue;
-            let label = String(value);
-            const maxLength = labelOpts?.maxLength;
-            if (maxLength !== undefined && maxLength > 0 && label.length > maxLength) {
-                label = label.slice(0, maxLength) + '…';
+            if (below || nodeScreenR < threshold) {
+                (priority ? outsideFirst : outside).push(id);
+                continue;
             }
+
+            const label = this.labelText(id, format);
+            if (label === null) continue;
 
             const fontSize = Math.max(7, Math.min(nodeScreenR * 0.28, 22));
             const font = `600 ${fontSize}px ${family}`;
@@ -1453,10 +1485,135 @@ export abstract class BaseRenderer {
             }
             // Faded with its node while something else is highlighted
             if (dimming) lctx.globalAlpha = this.highlightedNodes.has(id) ? 1 : DIM_OPACITY;
+            if (halo) this.strokeHalo(lctx, disp, sx, sy, halo);
             lctx.fillText(disp, sx, sy);
         }
 
+        if (outside.length > 0 || outsideFirst.length > 0) {
+            // Bigger nodes' labels win places over smaller ones'
+            outside.sort((a, b) => R[b] - R[a]);
+            this.drawLabelsBelow(lctx, [...outsideFirst, ...outside], outsideFirst.length, format, family, halo, dimming, cw, ch);
+        }
+
         lctx.restore();
+    }
+
+    /** A node's label text (null: none) */
+    protected labelText(id: number, format?: (node: Node) => string | undefined): string | null {
+        const graph = this.graph;
+        const labelOpts = this.options.labels;
+        let value: unknown;
+        if (format) {
+            value = format(graph.getNode(id)!);
+        } else {
+            const props = graph.getNodeProperties(id)!;
+            const caption = this.nodeCaption?.(id);
+            value = caption !== undefined ? caption
+                : labelOpts?.property !== undefined
+                    ? props[labelOpts.property]
+                    : props.name ?? props.title ?? graph.getNodeTag(id);
+        }
+        if (value === undefined || value === null || value === '') return null;
+        let label = String(value);
+        const maxLength = labelOpts?.maxLength;
+        if (maxLength !== undefined && maxLength > 0 && label.length > maxLength) {
+            label = label.slice(0, maxLength) + '…';
+        }
+        return label;
+    }
+
+    /** Selected nodes (labels of selected nodes always show) */
+    protected selectedCount: number = 0;
+
+    protected get anySelected(): boolean {
+        return this.selectedCount > 0;
+    }
+
+    /** Text outline (drawn under the fill) */
+    protected strokeHalo(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string): void {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(text, x, y);
+        ctx.restore();
+    }
+
+    /** The background as a CSS color (for halos), with this alpha at most */
+    protected backgroundCSS(alpha: number): string {
+        const [r, g, b, a] = this.backgroundColor;
+        return rgbaCSS([r, g, b, Math.min(a, alpha)]);
+    }
+
+    /**
+     * Labels below their nodes, placed in order, each only if it
+     * doesn't overlap one placed before (the first `always` are drawn
+     * regardless, on top)
+     */
+    protected drawLabelsBelow(
+        ctx: CanvasRenderingContext2D, ids: number[], always: number,
+        format: ((node: Node) => string | undefined) | undefined,
+        family: string, halo: string | null, dimming: boolean, cw: number, ch: number,
+    ): void {
+        const SX = this.labelSX, SY = this.labelSY, R = this.labelR;
+        // Placed boxes, bucketed into a coarse grid
+        const CELL = 64;
+        const cols = Math.ceil(cw / CELL) + 2;
+        const grid = new Map<number, number[]>();
+        const boxes: number[] = [];
+        const placed: [number, string, number, number, string][] = [];
+        const [br, bg, bb] = this.backgroundColor;
+        const darkBackground = br * 0.2126 + bg * 0.7152 + bb * 0.0722 < 0.5 || this.backgroundColor[3] < 0.5;
+        const color = this.labelColor ?? (darkBackground ? 'rgba(235,235,245,0.95)' : 'rgba(20,20,30,0.9)');
+
+        const overlaps = (x0: number, y0: number, x1: number, y1: number, insert: boolean): boolean => {
+            const c0 = Math.floor(x0 / CELL) + 1, c1 = Math.floor(x1 / CELL) + 1;
+            const r0 = Math.floor(y0 / CELL) + 1, r1 = Math.floor(y1 / CELL) + 1;
+            for (let r = r0; r <= r1; r++) {
+                for (let c = c0; c <= c1; c++) {
+                    const key = r * cols + c;
+                    const list = grid.get(key);
+                    if (insert) {
+                        if (list) list.push(boxes.length - 4);
+                        else grid.set(key, [boxes.length - 4]);
+                        continue;
+                    }
+                    if (!list) continue;
+                    for (const k of list) {
+                        if (x0 < boxes[k + 2] && x1 > boxes[k] && y0 < boxes[k + 3] && y1 > boxes[k + 1]) return true;
+                    }
+                }
+            }
+            return false;
+        };
+
+        ids.forEach((id, i) => {
+            const label = this.labelText(id, format);
+            if (label === null) return;
+            const r = R[id];
+            const fontSize = Math.max(10, Math.min(r * 0.35, 15));
+            const font = `600 ${fontSize}px ${family}`;
+            const disp = this.fitLabel(ctx, font, label, 220);
+            if (disp === null) return;
+            const w = this.measure(ctx, font, disp);
+            const x = SX[id], y = SY[id] + r + 3 + fontSize * 0.6;
+            const x0 = x - w / 2 - 2, x1 = x + w / 2 + 2, y0 = y - fontSize * 0.6, y1 = y + fontSize * 0.6;
+            if (x1 < 0 || x0 > cw || y1 < 0 || y0 > ch) return;
+            if (i >= always && overlaps(x0, y0, x1, y1, false)) return;
+            boxes.push(x0, y0, x1, y1);
+            overlaps(x0, y0, x1, y1, true);
+            placed.push([id, disp, x, y, font]);
+        });
+
+        // Drawn in reverse: the first placed (hovered / selected, then the biggest) on top
+        for (let k = placed.length - 1; k >= 0; k--) {
+            const [id, disp, x, y, font] = placed[k];
+            if (ctx.font !== font) ctx.font = font;
+            ctx.globalAlpha = dimming && !this.highlightedNodes.has(id) ? DIM_OPACITY : 1;
+            if (halo) this.strokeHalo(ctx, disp, x, y, halo);
+            ctx.fillStyle = color;
+            ctx.fillText(disp, x, y);
+        }
     }
 
     // Reused grid storage (cell → node list, CSR layout)
@@ -1639,6 +1796,11 @@ class FrameStats implements RenderStats {
 export function packColor(r: number, g: number, b: number, flags: number): number {
     const to8 = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
     return (to8(r) | (to8(g) << 8) | (to8(b) << 16) | (flags << 24)) >>> 0;
+}
+
+/** A CSS color from any color input */
+function cssColor(color: ColorInput): string {
+    return typeof color === 'string' ? color : rgbaCSS(parseColor(color));
 }
 
 /** CSS rgba() string from a 0-1 RGBA tuple */

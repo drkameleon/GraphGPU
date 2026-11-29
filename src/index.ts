@@ -6,7 +6,7 @@ import type {
     GraphGPUOptions, NodeId, EdgeId, NodeRef, EdgeRef,
     Node, Edge,
     GraphGPUEventType, GraphGPUEventHandler,
-    CameraState, Palette, LayoutOptions, ColorInput, EdgeDash, EdgeStyle, NodeStyle,
+    CameraState, Palette, LayoutOptions, ColorInput, EdgeDash, EdgeStyle, NodeStyle, LabelOptions,
 } from './types';
 import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
@@ -1393,6 +1393,19 @@ export class GraphGPU {
      */
     setEdgeOpacity(opacity: number): void {
         this.renderer.setEdgeOpacity(opacity);
+    }
+
+    /**
+     * Change label options (merged into the current ones), e.g.
+     * `setLabelOptions({ position: 'below', format: (n) => n.properties.title })`
+     */
+    setLabelOptions(options: LabelOptions): void {
+        this.renderer.setLabelOptions(options);
+    }
+
+    /** Show or hide edge labels (node labels stay) */
+    setEdgeLabelsVisible(visible: boolean): void {
+        this.renderer.setLabelOptions({ edges: visible });
     }
 
     /**
