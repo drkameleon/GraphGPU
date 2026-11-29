@@ -24,6 +24,11 @@ import {
     type StructuredLayoutOptions,
 } from './layout/StructuredLayouts';
 import { PALETTES } from './utils/palette';
+import {
+    StyleEngine, type StyleRules,
+    N_COLOR, N_SIZE, N_SHAPE, N_ICON, N_IMAGE, N_BORDER_WIDTH, N_BORDER_COLOR,
+    E_COLOR, E_WIDTH, E_OPACITY, E_DASH,
+} from './core/Styles';
 import { parseColor } from './utils/color';
 import { hashPoint } from './utils/random';
 
@@ -106,6 +111,8 @@ export class GraphGPU {
 
     private canvas: HTMLCanvasElement;
     private options: GraphGPUOptions;
+    /** Style rules (setStyle) */
+    private styles: StyleEngine;
 
     constructor(options: GraphGPUOptions) {
         this.options = options;
@@ -131,6 +138,9 @@ export class GraphGPU {
                 ? options.palette
                 : options.palette?.name,
         });
+
+        this.styles = new StyleEngine(this.graph, options.nodeSize ?? 6,
+            () => this.graph.tagColors.getPalette());
 
         // Create renderer: WebGPU, unless asked for WebGL2 (init()
         // falls back to WebGL2 by itself, see there)
@@ -161,6 +171,8 @@ export class GraphGPU {
         // hovered or dragged
         this.graph.onRemove((type, id) => {
             if (type !== 'clear') this.renderer.forget(type, id);
+            if (type === 'clear') this.styles.forgetAll();
+            else this.styles.forget(type, id);
             if (type === 'node') {
                 this.controls.forget([id], []);
                 this.renderer.setSelection(id, false);
@@ -362,6 +374,9 @@ export class GraphGPU {
             if (near >= 0) this.placeNear(slot, near, this.trackFresh(slot, true)!);
             else this.trackFresh(slot);
         }
+        // Set here: style rules leave it alone
+        if (renderOpts) this.styles.markNode(slot, nodeBits(renderOpts, false));
+        if (this.styles.active) this.styles.applyNode(slot);
         return this.graph.nodeHandle(slot);
     }
 
@@ -379,6 +394,7 @@ export class GraphGPU {
             items.map(props => ({ tag, properties: props })),
         ).map(slot => {
             this.trackFresh(slot);
+            if (this.styles.active) this.styles.applyNode(slot);
             return this.graph.nodeHandle(slot);
         });
     }
@@ -517,6 +533,9 @@ export class GraphGPU {
                     dash: opts?.dash,
                 })));
                 if (this.fresh.size > 0) this.attach(src, tgt);
+                const edge = this.graph.edgeSlot(ids[ids.length - 1]);
+                if (opts) this.styles.markEdge(edge, edgeBits(opts, false));
+                if (this.styles.active) this.styles.applyEdge(edge);
             }
         }
 
@@ -595,6 +614,10 @@ export class GraphGPU {
                 changes.x ?? graph.positions[slot * 2],
                 changes.y ?? graph.positions[slot * 2 + 1]);
         }
+        // Set: rules leave it alone; reset (null): rules may set it again
+        this.styles.markNode(slot, nodeBits(changes, false));
+        this.styles.unmarkNode(slot, nodeBits(changes, true));
+        if (this.styles.active) this.styles.applyNode(slot);
         return true;
     }
 
@@ -616,6 +639,9 @@ export class GraphGPU {
         if (changes.width !== undefined || changes.opacity !== undefined || changes.dash !== undefined) {
             graph.setEdgeStyle(slot, { width: changes.width, opacity: changes.opacity, dash: changes.dash });
         }
+        this.styles.markEdge(slot, edgeBits(changes, false));
+        this.styles.unmarkEdge(slot, edgeBits(changes, true));
+        if (this.styles.active) this.styles.applyEdge(slot);
         return true;
     }
 
@@ -694,6 +720,39 @@ export class GraphGPU {
     isEdgeVisible(id: EdgeRef): boolean {
         const slot = this.slotOfEdge(id);
         return slot >= 0 && this.graph.isEdgeVisible(slot);
+    }
+
+    // =========================================================
+    // Style rules
+    // =========================================================
+
+    /**
+     * Style nodes and edges by tag ('*': all of them), with constant
+     * values or values mapped from a property. Applied to everything
+     * now, and to whatever is added or changed later. Anything set
+     * explicitly on a node or edge (put, update, link, updateEdge)
+     * wins. Calling it again replaces the rules (and refits domains
+     * mapped from the data).
+     *
+     * @example
+     *   g.setStyle({
+     *       nodes: {
+     *           Person: { color: '#4c8eda', caption: 'name', icon: '👤' },
+     *           '*': { size: { property: 'score', range: [4, 16] } },
+     *       },
+     *       edges: { KNOWS: { width: { property: 'weight', range: [1, 6] }, dash: 'dashed' } },
+     *   });
+     */
+    setStyle(rules: StyleRules): void {
+        this.styles.setRules(rules);
+        this.renderer.nodeCaption = this.styles.hasNodeCaptions ? (slot) => this.styles.nodeCaption(slot) : undefined;
+        this.renderer.edgeCaption = this.styles.hasEdgeCaptions ? (slot) => this.styles.edgeCaption(slot) : undefined;
+        this.renderer.invalidate();
+    }
+
+    /** The current style rules */
+    getStyle(): StyleRules {
+        return this.styles.getRules();
     }
 
     /**
@@ -1251,6 +1310,8 @@ export class GraphGPU {
         this.graph.tagColors.setPalette(palette);
         // Re-color existing nodes & edges (explicit node colors are kept)
         this.graph.applyTagColors();
+        // Colors picked from the palette by style rules too
+        if (this.styles.active) this.setStyle(this.styles.getRules());
     }
 
     /**
@@ -1686,6 +1747,20 @@ export class GraphGPU {
     }
 }
 
+/** Style attribute bits of node changes: those set (or, with `reset`, those set to null) */
+function nodeBits(c: { color?: unknown; size?: unknown; shape?: unknown; icon?: unknown; image?: unknown; borderWidth?: unknown; borderColor?: unknown }, reset: boolean): number {
+    const has = (v: unknown) => reset ? v === null : v !== undefined && v !== null;
+    return (has(c.color) ? N_COLOR : 0) | (has(c.size) ? N_SIZE : 0) | (has(c.shape) ? N_SHAPE : 0) |
+        (has(c.icon) ? N_ICON : 0) | (has(c.image) ? N_IMAGE : 0) |
+        (has(c.borderWidth) ? N_BORDER_WIDTH : 0) | (has(c.borderColor) ? N_BORDER_COLOR : 0);
+}
+
+/** Style attribute bits of edge changes */
+function edgeBits(c: { color?: unknown; width?: unknown; opacity?: unknown; dash?: unknown }, reset: boolean): number {
+    const has = (v: unknown) => reset ? v === null : v !== undefined && v !== null;
+    return (has(c.color) ? E_COLOR : 0) | (has(c.width) ? E_WIDTH : 0) | (has(c.opacity) ? E_OPACITY : 0) | (has(c.dash) ? E_DASH : 0);
+}
+
 // =========================================================
 // Re-exports
 // =========================================================
@@ -1705,6 +1780,7 @@ export type { StaticLayoutOptions } from './layout/StaticLayouts';
 export { hierarchicalLayout, treeLayout, radialLayout, concentricLayout } from './layout/StructuredLayouts';
 export type { StructuredLayoutOptions, LayoutDirection } from './layout/StructuredLayouts';
 export { InteractionController } from './interaction/Controls';
+export type { StyleRules, NodeRule, EdgeRule, NumberMapping, ColorMapping, PropertyRef } from './core/Styles';
 export { TagColorMap, PALETTES } from './utils/palette';
 export { parseColor, idealForeground, darken, lighten } from './utils/color';
 export * from './types';
