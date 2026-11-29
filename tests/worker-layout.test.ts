@@ -380,3 +380,14 @@ describe('WorkerForceLayout: stabilize', () => {
         layout.destroy();
     });
 });
+
+describe('WorkerForceLayout: radius scale', () => {
+    it('passes a new radius scale on to the worker', () => {
+        const { worker, layout } = setup(20, 20);
+        layout.start();
+        pump(worker, 1);
+        layout.setRadiusScale(0.2);
+        expect(worker.sent.at(-1)).toEqual({ type: 'radius', scale: 0.2 });
+        layout.destroy();
+    });
+});

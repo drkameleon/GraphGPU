@@ -170,6 +170,26 @@ describe('GraphGPU: layout lifecycle', () => {
         g.stopLayout();
     });
 
+    it('keeps nodes from overlapping at their drawn size', () => {
+        const radius = () => (g as unknown as { layout: { config: { radiusScale: number } } }).layout.config.radiusScale;
+        g.startLayout();
+        expect(radius()).toBeCloseTo(0.06);   // node size 6 → 6 × 0.01
+        g.setNodeSize(10);
+        expect(radius()).toBeCloseTo(0.1);
+        g.stopLayout();
+        g.startLayout();
+        expect(radius()).toBeCloseTo(0.1);
+        g.stopLayout();
+
+        // An explicit radiusScale wins
+        const h = new GraphGPU({ canvas: document.createElement('canvas'), layout: { radiusScale: 0.5 } });
+        h.put('n', {});
+        h.startLayout();
+        h.setNodeSize(20);
+        expect((h as unknown as { layout: { config: { radiusScale: number } } }).layout.config.radiusScale).toBe(0.5);
+        h.destroy();
+    });
+
     it('moves nodes while running', () => {
         const before = g.positions.slice(0, 40);
         g.startLayout();

@@ -203,6 +203,17 @@ export interface LayoutOptions {
      */
     degreeMass?: boolean;
 
+    /**
+     * Push apart nodes whose circles overlap (taking their sizes into
+     * account), so big nodes don't cover their neighbors. Default: true
+     */
+    preventOverlap?: boolean;
+    /**
+     * Node radius in layout units per unit of node size (set by
+     * GraphGPU from the node size option). Default: 0.06
+     */
+    radiusScale?: number;
+
     // ── Central gravity ──
     /** Pull strength toward origin. Default: 0.003 */
     centralGravity?: number;

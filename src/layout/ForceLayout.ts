@@ -17,7 +17,10 @@
 import type { LayoutOptions } from '../types';
 import type { Graph } from '../core/Graph';
 import { QuadTree, coincidentDirection } from './QuadTree';
-import { resolveLayoutOptions, springFactor, degreeMass, baseMass } from './options';
+import {
+    resolveLayoutOptions, springFactor, degreeMass, baseMass,
+    OVERLAP_STIFFNESS, DEFAULT_RADIUS_SCALE,
+} from './options';
 
 export interface ForceLayoutConfig {
     // ── Repulsion (gravitational) ──
@@ -30,6 +33,9 @@ export interface ForceLayoutConfig {
     edgeWeightInfluence: number;   // stiffness × weight^influence (0 = ignore weights)
     // ── Mass ──
     degreeMass: boolean;           // mass = 1 + degree (hubs push harder, move slower)
+    // ── Overlap ──
+    preventOverlap: boolean;       // push apart overlapping nodes
+    radiusScale: number;           // node radius = size × radiusScale
     // ── Central gravity ──
     centralGravity: number;        // pull toward origin (vis.js: 0.3)
     // ── Integration ──
@@ -53,6 +59,8 @@ const DEFAULTS: ForceLayoutConfig = {
     springConstant: 0.06,          // moderate spring stiffness
     edgeWeightInfluence: 1,        // stiffness proportional to edge weight
     degreeMass: true,              // spreads out hubs' neighborhoods
+    preventOverlap: true,
+    radiusScale: DEFAULT_RADIUS_SCALE,
     centralGravity: 0.012,         // strong pull → keeps graph centered and compact
     damping: 0.18,                 // higher damping → smooth elastic settling
     timestep: 0.35,                // smaller steps → stable integration
@@ -131,6 +139,10 @@ export class ForceLayout {
     /** Bumped by stop(): a stabilize() loop from before quits */
     private runToken: number = 0;
 
+    /** Overlap pass: spatial hash (bucket heads, per-node next), reused */
+    private hashHeads: Int32Array = new Int32Array(0);
+    private hashNext: Int32Array = new Int32Array(0);
+
     /** Barnes-Hut quadtree — reused across ticks (no re-allocation) */
     private quadTree: QuadTree;
 
@@ -157,6 +169,8 @@ export class ForceLayout {
             springConstant: opts?.springConstant ?? DEFAULTS.springConstant,
             edgeWeightInfluence: opts?.edgeWeightInfluence ?? DEFAULTS.edgeWeightInfluence,
             degreeMass: opts?.degreeMass ?? DEFAULTS.degreeMass,
+            preventOverlap: opts?.preventOverlap ?? DEFAULTS.preventOverlap,
+            radiusScale: opts?.radiusScale ?? DEFAULTS.radiusScale,
             centralGravity: opts?.centralGravity ?? DEFAULTS.centralGravity,
             damping: opts?.damping ?? DEFAULTS.damping,
             timestep: opts?.timestep ?? DEFAULTS.timestep,
@@ -195,6 +209,11 @@ export class ForceLayout {
 
     unpin(nodeId: number): void {
         this.pinned.delete(nodeId);
+    }
+
+    /** Node radius per unit of size changed (e.g. a new node size) */
+    setRadiusScale(scale: number): void {
+        this.config.radiusScale = scale;
     }
 
     // =========================================================
@@ -389,6 +408,11 @@ export class ForceLayout {
             }
         }
 
+        // ── 1b. Overlap: push apart nodes whose circles overlap ──
+        if (cfg.preventOverlap && cfg.radiusScale > 0) {
+            this.repulsionOverlap(n, pos, sizes, forces, cfg.radiusScale, masses);
+        }
+
         // ── 2. Edge springs (Hooke's law) ──
         // vis.js: springForce = springConstant * (springLength - distance) / distance
         // Stiffness scaled by the edge's weight (springFactor)
@@ -570,6 +594,97 @@ export class ForceLayout {
                 forces[iy] -= fy * mj;
                 forces[jx] += fx * mi;
                 forces[jy] += fy * mi;
+            }
+        }
+    }
+
+    /**
+     * Contact force between overlapping nodes: F = k·overlap, along
+     * the line between them (radius = size × radiusScale). Candidate
+     * pairs come from a spatial hash with cells as big as the largest
+     * node, so only the 3×3 cells around a node can overlap it: O(n)
+     * for evenly sized nodes.
+     */
+    private repulsionOverlap(
+        n: number,
+        pos: Float32Array,
+        sizes: Float32Array,
+        forces: Float32Array,
+        radiusScale: number,
+        masses: Float32Array | null,
+    ): void {
+        let maxSize = 0;
+        let active = 0;
+        for (let i = 0; i < n; i++) {
+            const s = sizes[i];
+            if (s <= 0) continue;
+            if (s > maxSize) maxSize = s;
+            active++;
+        }
+        if (active < 2) return;
+        const cell = 2 * maxSize * radiusScale;
+        if (!(cell > 0)) return;
+
+        // Hash table: power of two, ≥ 2 slots per node
+        let slots = 1;
+        while (slots < active * 2) slots <<= 1;
+        if (this.hashHeads.length !== slots) this.hashHeads = new Int32Array(slots);
+        if (this.hashNext.length < n) this.hashNext = new Int32Array(n);
+        const heads = this.hashHeads;
+        const next = this.hashNext;
+        const mask = slots - 1;
+        heads.fill(-1);
+        const slotOf = (cx: number, cy: number) =>
+            (Math.imul(cx, 0x9E3779B1) ^ Math.imul(cy, 0x85EBCA77)) & mask;
+
+        for (let i = 0; i < n; i++) {
+            if (sizes[i] <= 0) continue;
+            const x = pos[i * 2], y = pos[i * 2 + 1];
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+            const h = slotOf(Math.floor(x / cell), Math.floor(y / cell));
+            next[i] = heads[h];
+            heads[h] = i;
+        }
+
+        const seen = new Int32Array(9);
+        for (let i = 0; i < n; i++) {
+            if (sizes[i] <= 0) continue;
+            const xi = pos[i * 2], yi = pos[i * 2 + 1];
+            if (!Number.isFinite(xi) || !Number.isFinite(yi)) continue;
+            const ri = sizes[i] * radiusScale;
+            const cx = Math.floor(xi / cell), cy = Math.floor(yi / cell);
+            let visited = 0;
+            for (let oy = -1; oy <= 1; oy++) {
+                for (let ox = -1; ox <= 1; ox++) {
+                    const h = slotOf(cx + ox, cy + oy);
+                    // Two cells can share a slot: visit each slot once
+                    let dup = false;
+                    for (let k = 0; k < visited; k++) if (seen[k] === h) { dup = true; break; }
+                    if (dup) continue;
+                    seen[visited++] = h;
+
+                    for (let j = heads[h]; j >= 0; j = next[j]) {
+                        if (j <= i) continue; // each pair once
+                        const rr = ri + sizes[j] * radiusScale;
+                        let dx = xi - pos[j * 2];
+                        let dy = yi - pos[j * 2 + 1];
+                        const d2 = dx * dx + dy * dy;
+                        if (d2 >= rr * rr) continue;
+                        let d = Math.sqrt(d2);
+                        if (d < 1e-9) {
+                            const [ux, uy] = coincidentDirection(i, j);
+                            dx = ux; dy = uy; d = 1;
+                        }
+                        // Push apart, per unit mass
+                        const f = OVERLAP_STIFFNESS * (rr - Math.sqrt(d2)) / d;
+                        const mi = masses ? masses[i] : 1;
+                        const mj = masses ? masses[j] : 1;
+                        forces[i * 2] += dx * f / mi;
+                        forces[i * 2 + 1] += dy * f / mi;
+                        forces[j * 2] -= dx * f / mj;
+                        forces[j * 2 + 1] -= dy * f / mj;
+                    }
+                }
             }
         }
     }
