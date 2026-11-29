@@ -361,7 +361,7 @@ g.startLayout({
 > Works with bundlers (Vite, webpack) and the standalone build, with no config: if the worker script isn't where it should be (e.g. a dev server pre-bundled the library into one file), the worker loads the library's own bundle instead. Only if that fails too does the layout run on the main thread, with a console hint.
 
 > [!NOTE]
-> The CPU layout uses Barnes-Hut quadtree approximation for O(n log n) repulsion. For exact (but slower) O(n²) computation, set `barnesHutTheta: 0`. The GPU layout runs the same physics model on compute shaders: exact all-pairs repulsion tiled through workgroup memory, and race-free springs (every node sums its own, from a per-node edge list).
+> The CPU layout uses Barnes-Hut quadtree approximation for O(n log n) repulsion. For exact (but slower) O(n²) computation, set `barnesHutTheta: 0`. The GPU layout runs the same physics model on compute shaders: exact all-pairs repulsion tiled through workgroup memory (Barnes-Hut above 16k nodes: a quadtree rebuilt on the GPU every step, `approximateRepulsion`), and race-free springs (every node sums its own, from a per-node edge list).
 
 ### Performance
 

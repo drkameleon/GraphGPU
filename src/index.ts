@@ -929,7 +929,8 @@ export class GraphGPU {
         maxVelocity?: number;
         stepsPerFrame?: number;
         maxIterations?: number;
-        approximateRepulsion?: boolean | 'auto';
+        /** Barnes-Hut ('tree', true) or a uniform grid ('grid') instead of exact; 'auto': the tree above 16k nodes */
+        approximateRepulsion?: boolean | 'auto' | 'tree' | 'grid';
         minVelocity?: number;
     }): Promise<void> {
         // Stop any running layout

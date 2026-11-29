@@ -23,6 +23,8 @@ export const gpu = {
     writes: [] as { buffer: FakeBuffer; bytes: number }[],
     /** Entry points of the compute pipelines created */
     entryPoints: [] as string[],
+    /** Compute dispatches: entry point and workgroups (x) */
+    dispatches: [] as { entryPoint: string; x: number }[],
     /** How far the fake compute moves every node per integration step */
     stepDelta: 1,
     /** Devices handed out by the fake navigator.gpu */
@@ -142,8 +144,10 @@ export function fakeDevice(limits?: Record<string, number>, features: Iterable<s
         },
         createSampler: () => ({}),
         createBindGroup: (desc: GPUBindGroupDescriptor) => {
-            // Compute layout: binding 1 = positions
-            const entry = [...desc.entries].find(e => e.binding === 1);
+            // Compute layouts: binding 1 = positions (but not the tree
+            // reduction's two bindings: a uniform and the tree)
+            const entries = [...desc.entries];
+            const entry = entries.length > 2 ? entries.find(e => e.binding === 1) : undefined;
             const buffer = (entry?.resource as { buffer?: FakeBuffer } | undefined)?.buffer;
             if (buffer) positions = buffer;
             return {};
@@ -165,7 +169,8 @@ export function fakeDevice(limits?: Record<string, number>, features: Iterable<s
                 beginComputePass: () => ({
                     setPipeline(p: { entryPoint?: string }) { pipeline = p; },
                     setBindGroup() {},
-                    dispatchWorkgroups() {
+                    dispatchWorkgroups(x: number) {
+                        gpu.dispatches.push({ entryPoint: pipeline.entryPoint ?? '', x });
                         // Shaders without a separate integrate pass count every dispatch
                         if (pipeline.entryPoint === undefined || pipeline.entryPoint === 'cs_integrate') cmd.dispatched++;
                     },
@@ -282,6 +287,7 @@ export function resetGPU(): void {
     gpu.writes = [];
     gpu.devices = [];
     gpu.entryPoints = [];
+    gpu.dispatches = [];
     gpu.stepDelta = 1;
     gpu.allocationLimit = Infinity;
     gpu.noAdapter = false;
