@@ -820,3 +820,72 @@ describe('GraphGPU: structured layouts', () => {
         h.destroy();
     });
 });
+
+describe('GraphGPU: layout transitions', () => {
+    let clock = 0;
+    beforeEach(() => {
+        clock = 0;
+        vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    const at = (id: number) => [g.what(id)!.x, g.what(id)!.y];
+
+    it('moves nodes smoothly to the new layout', async () => {
+        const before = [0, 1, 2].map(at);
+        const done = g.applyLayout('grid', { animate: 1000 });
+        // Still where they were
+        expect([0, 1, 2].map(at)).toEqual(before);
+
+        clock = 500;
+        flushFrames(1);
+        const half = [0, 1, 2].map(at);
+
+        clock = 1000;
+        flushFrames(1);
+        let resolved = false;
+        await done.then(() => { resolved = true; });
+        expect(resolved).toBe(true);
+        expect(frames.size).toBe(0);
+        const end = [0, 1, 2].map(at);
+
+        // Halfway (eased: exactly the midpoint at t = 0.5)
+        for (let k = 0; k < 3; k++) {
+            expect(half[k][0]).toBeCloseTo((before[k][0] + end[k][0]) / 2, 5);
+            expect(half[k][1]).toBeCloseTo((before[k][1] + end[k][1]) / 2, 5);
+        }
+        // ...and the end is the plain layout
+        g.applyLayout('grid');
+        expect([0, 1, 2].map(at)).toEqual(end);
+    });
+
+    it('is cut short by another layout, which starts from where nodes are', async () => {
+        const done = g.applyLayout('circular', { animate: true });
+        clock = 100;
+        flushFrames(1);
+        const mid = at(5);
+        g.startLayout();
+        await done;
+        expect(at(5)).toEqual(mid);
+        g.stopLayout();
+        flushFrames(1);
+        expect(at(5)).toEqual(mid);
+    });
+
+    it('lets go of nodes moved meanwhile, and of removed ones', async () => {
+        const done = g.applyLayout('grid', { animate: 1000 });
+        clock = 200;
+        flushFrames(1);
+        g.update(3, { x: 50, y: 50 }); // dragged, say
+        g.unput(4);
+        clock = 1000;
+        flushFrames(1);
+        await done;
+        expect(at(3)).toEqual([50, 50]);
+    });
+
+    it('resolves right away without animate', async () => {
+        await g.applyLayout('tree');
+        expect(frames.size).toBe(0);
+    });
+});
