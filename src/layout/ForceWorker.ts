@@ -35,6 +35,7 @@ export type ForceWorkerRequest =
         limit?: number;
     }
     | { type: 'pin' | 'unpin'; node: number }
+    | { type: 'radius'; scale: number }
     | { type: 'reset' };
 
 /** Worker → main thread */
@@ -102,6 +103,9 @@ export function createForceWorker(post: Post): (msg: ForceWorkerRequest) => void
                 break;
             case 'reset':
                 layout?.reset();
+                break;
+            case 'radius':
+                layout?.setRadiusScale(msg.scale);
                 break;
         }
     };

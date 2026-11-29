@@ -19,7 +19,7 @@ import {
     GRID_COUNT_SHADER, GRID_SCAN_SHADER, GRID_SCATTER_SHADER,
     GRID_MASS_SHADER, GRID_FORCES_SHADER,
 } from '../shaders/index';
-import { resolveLayoutOptions, springFactor, baseMass } from './options';
+import { resolveLayoutOptions, springFactor, baseMass, DEFAULT_RADIUS_SCALE } from './options';
 import type { Graph } from '../core/Graph';
 
 export interface GPUForceConfig {
@@ -28,8 +28,12 @@ export interface GPUForceConfig {
     springConstant: number;
     /** Spring stiffness × weight^influence (0: weights ignored) */
     edgeWeightInfluence: number;
-    /** Node mass = 1 + degree, relative to the mean (see LayoutOptions) */
+    /** Node mass = 1 + degree, relative to a typical node's (see LayoutOptions) */
     degreeMass: boolean;
+    /** Push apart overlapping nodes */
+    preventOverlap: boolean;
+    /** Node radius = size × radiusScale */
+    radiusScale: number;
     centralGravity: number;
     damping: number;
     timestep: number;
@@ -52,6 +56,8 @@ const DEFAULTS: GPUForceConfig = {
     springConstant: 0.06,
     edgeWeightInfluence: 1,
     degreeMass: true,
+    preventOverlap: true,
+    radiusScale: DEFAULT_RADIUS_SCALE,
     centralGravity: 0.012,
     damping: 0.18,
     timestep: 0.35,
@@ -426,6 +432,12 @@ export class GPUForceLayout {
         this.uploadParams();
     }
 
+    /** Node radius per unit of size changed (e.g. a new node size) */
+    setRadiusScale(scale: number): void {
+        this.config.radiusScale = scale;
+        if (this.paramsBuffer) this.uploadParams();
+    }
+
     private uploadParams(): void {
         const buf = new ArrayBuffer(PARAMS_SIZE);
         const u32 = new Uint32Array(buf);
@@ -444,6 +456,7 @@ export class GPUForceLayout {
         f32[11] = this.gridMinY;
         f32[12] = this.gridCellSize;
         f32[13] = this.baseMass;
+        f32[14] = this.config.preventOverlap ? this.config.radiusScale : 0;
         this.device.queue.writeBuffer(this.paramsBuffer, 0, buf);
     }
 

@@ -279,6 +279,11 @@ layout.destroy();
     pl.destroy();
 }
 
+/** Overlap push (factor on delta) for a pair at distance d, radii summing to rr */
+function contact(d: number, rr: number): number {
+    return d < rr ? 2 * (rr - d) / d : 0;
+}
+
 /** degreeMass: 1 + degree (no self-loops) over 1 + the (lower) median degree, at least 0.25 */
 function degreeMasses(g: Graph, n: number): Float64Array {
     const deg = new Float64Array(n);
@@ -300,7 +305,7 @@ function degreeMasses(g: Graph, n: number): Float64Array {
 
 {
     const N = 400;
-    const P = { G: -0.25, L: 0.2, K: 0.06, C: 0.012, dt: 0.1 };
+    const P = { G: -0.25, L: 0.2, K: 0.06, C: 0.012, dt: 0.1, R: 0.02 };
     const pg = new Graph({ maxNodes: N, maxEdges: 1000 });
     let seed = 7;
     const rand = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
@@ -333,6 +338,9 @@ function degreeMasses(g: Graph, n: number): Float64Array {
             const mag = P.G * mass[j] / (d * d);
             fx -= (dx / d) * mag;
             fy -= (dy / d) * mag;
+            const c = contact(d, (pg.sizes[i] + pg.sizes[j]) * P.R) / mass[i];
+            fx += dx * c;
+            fy += dy * c;
         }
         const dc = Math.max(Math.hypot(x0[i * 2], x0[i * 2 + 1]), 0.0001);
         fx += -x0[i * 2] * (P.C / dc);
@@ -353,7 +361,7 @@ function degreeMasses(g: Graph, n: number): Float64Array {
     device.pushErrorScope('validation');
     const physics = new GPUForceLayout(device, pg, {
         gravitationalConstant: P.G, springLength: P.L, springConstant: P.K,
-        centralGravity: P.C, damping: 0, timestep: P.dt, maxVelocity: 1e9,
+        centralGravity: P.C, damping: 0, timestep: P.dt, maxVelocity: 1e9, radiusScale: P.R,
     });
     await physics.step(1);
     const physicsErr = await device.popErrorScope();
@@ -397,7 +405,7 @@ function degreeMasses(g: Graph, n: number): Float64Array {
 
 {
     const N = 20000;
-    const P = { G: -0.25, L: 0.2, K: 0.06, C: 0.012, dt: 0.1 };
+    const P = { G: -0.25, L: 0.2, K: 0.06, C: 0.012, dt: 0.1, R: 0.001 };
     const pg = new Graph({ maxNodes: N, maxEdges: N });
     let seed = 99;
     const rand = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
@@ -422,6 +430,9 @@ function degreeMasses(g: Graph, n: number): Float64Array {
             const mag = P.G * mass[j] / d2;
             fx -= (dx / d) * mag;
             fy -= (dy / d) * mag;
+            const c = contact(d, (pg.sizes[i] + pg.sizes[j]) * P.R) / mass[i];
+            fx += dx * c;
+            fy += dy * c;
         }
         const dc = Math.max(Math.hypot(xi, yi), 0.0001);
         ref[i * 2] = fx - xi * (P.C / dc);
@@ -440,7 +451,7 @@ function degreeMasses(g: Graph, n: number): Float64Array {
     device.pushErrorScope('validation');
     const approx = new GPUForceLayout(device, pg, {
         gravitationalConstant: P.G, springLength: P.L, springConstant: P.K,
-        centralGravity: P.C, damping: 0, timestep: P.dt, maxVelocity: 1e9,
+        centralGravity: P.C, damping: 0, timestep: P.dt, maxVelocity: 1e9, radiusScale: P.R,
         approximateRepulsion: true,
     });
     await approx.step(1);

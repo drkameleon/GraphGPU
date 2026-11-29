@@ -76,6 +76,7 @@ describe('ForceLayout: physics', () => {
 
         new ForceLayout(g, {
             type: 'force', gravitationalConstant: 0, centralGravity: 0, springLength: 0.4, maxIterations: 10000,
+            preventOverlap: false, // default nodes (radius 0.36) would overlap at the rest length
         }).step(10000);
         expect(nodeDistance(g, a, b)).toBeCloseTo(0.4, 1);
     });
@@ -92,6 +93,7 @@ describe('ForceLayout: physics', () => {
             centralGravity: 0,
             springLength: 0.4,
             minVelocity: 0,
+            preventOverlap: false, // default nodes (radius 0.36) would overlap at the rest length
         }).step(3000);
         expect(nodeDistance(g, a, b)).toBeCloseTo(0.4, 1);
     });
@@ -377,7 +379,7 @@ describe('ForceLayout: edge weights', () => {
         g.addNode({ tag: 'n', x: 0.5, y: 0 });
         g.addEdge({ tag: 'e', source: 0, target: 1, weight });
         const layout = new ForceLayout(g, {
-            gravitationalConstant: 0, centralGravity: 0, maxVelocity: 1e9, ...opts,
+            gravitationalConstant: 0, centralGravity: 0, maxVelocity: 1e9, preventOverlap: false, ...opts,
         });
         layout.step(ticks);
         return nodeDistance(g, 0, 1);
@@ -542,5 +544,71 @@ describe('ForceLayout: stabilize', () => {
         expect(await first).toBeLessThan(1000);
         expect(await second).toBe(4);
         expect(layout.iterations).toBe(4);
+    });
+});
+
+describe('ForceLayout: overlap prevention', () => {
+    /** `count` nodes of `size` piled up near the origin, no other forces */
+    function pile(count: number, size: number, opts: object = {}): Graph {
+        const g = new Graph({ seed: 8 });
+        for (let i = 0; i < count; i++) g.addNode({ tag: 'n', size, x: (i % 5) * 0.01, y: Math.floor(i / 5) * 0.01 });
+        new ForceLayout(g, {
+            gravitationalConstant: 0, minVelocity: 0, maxIterations: 1e6, ...opts,
+        }).step(2000);
+        return g;
+    }
+
+    function worstOverlap(g: Graph, radiusScale = 0.06): number {
+        let worst = 0;
+        for (let i = 0; i < g.nodeSlots; i++) {
+            for (let j = i + 1; j < g.nodeSlots; j++) {
+                const rr = (g.sizes[i] + g.sizes[j]) * radiusScale;
+                worst = Math.max(worst, (rr - nodeDistance(g, i, j)) / rr);
+            }
+        }
+        return worst;
+    }
+
+    it('pushes overlapping nodes apart until they just touch', () => {
+        const g = pile(25, 2);
+        // Gravity squeezes the pile a little: that's the balance
+        expect(worstOverlap(g)).toBeLessThan(0.1);
+        // ...and no further: nothing else pushes them
+        let closest = Infinity;
+        for (let i = 0; i < 25; i++) for (let j = i + 1; j < 25; j++) closest = Math.min(closest, nodeDistance(g, i, j));
+        expect(closest).toBeLessThan(0.24 * 1.05);
+    });
+
+    it('takes each node\'s size into account', () => {
+        const g = new Graph();
+        g.addNode({ tag: 'n', size: 10, x: 0, y: 0 });
+        g.addNode({ tag: 'n', size: 1, x: 0.1, y: 0 });
+        new ForceLayout(g, { gravitationalConstant: 0, minVelocity: 0 }).step(2000);
+        expect(nodeDistance(g, 0, 1) / ((10 + 1) * 0.06)).toBeCloseTo(1, 1);
+    });
+
+    it('separates coincident nodes', () => {
+        const g = new Graph();
+        g.addNode({ tag: 'n', size: 3, x: 1, y: 1 });
+        g.addNode({ tag: 'n', size: 3, x: 1, y: 1 });
+        new ForceLayout(g, { gravitationalConstant: 0, minVelocity: 0 }).step(2000);
+        expect(nodeDistance(g, 0, 1) / 0.36).toBeCloseTo(1, 1);
+    });
+
+    it('follows radiusScale, and can be turned off', () => {
+        expect(worstOverlap(pile(25, 2, { radiusScale: 0.1 }), 0.1)).toBeLessThan(0.1);
+        expect(worstOverlap(pile(25, 2, { preventOverlap: false }))).toBeGreaterThan(0.5);
+        const g = pile(25, 2, { radiusScale: 0 });
+        expect(worstOverlap(g)).toBeGreaterThan(0.5);
+    });
+
+    it('finds overlaps across hash cells and with mixed sizes', () => {
+        // Many small nodes around a big one, on negative coordinates too
+        const g = new Graph({ seed: 3 });
+        g.addNode({ tag: 'n', size: 20, x: -3, y: -3 });
+        for (let i = 0; i < 200; i++) g.addNode({ tag: 'n', size: 1 + (i % 3), x: -3 + (i % 20) * 0.05 - 0.5, y: -3 + Math.floor(i / 20) * 0.05 - 0.25 });
+        // No gravity: nothing squeezes them, so any pair left overlapping was missed
+        new ForceLayout(g, { gravitationalConstant: 0, centralGravity: 0, minVelocity: 0, maxIterations: 1e6 }).step(3000);
+        expect(worstOverlap(g)).toBeLessThan(0.01);
     });
 });

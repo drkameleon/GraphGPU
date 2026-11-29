@@ -2,7 +2,7 @@
 // graphGPU - WGSL Shaders
 // ============================================================
 
-import { MIN_MASS } from '../layout/options';
+import { MIN_MASS, OVERLAP_STIFFNESS } from '../layout/options';
 
 /** Node vertex + fragment shader (instanced quads with SDF circles + selection halo) */
 export const NODE_SHADER = /* wgsl */ `
@@ -290,7 +290,7 @@ struct ForceParams {
   gridMinY: f32,
   cellSize: f32,               // grid repulsion: cell size (world units)
   baseMass: f32,               // degreeMass: 1 + median degree (0 = all masses 1)
-  _pad2: f32,
+  radiusScale: f32,            // overlap: node radius = size × this (0 = off)
   _pad3: f32,
 };
 `;
@@ -332,6 +332,18 @@ fn springsAndGravity(i: u32, pos_i: vec2f) -> vec2f {
 }
 `;
 
+/**
+ * Push between overlapping nodes i and j (radii ri, rj): k·overlap
+ * along delta = pos_i - pos_j (dist = its length, > 0)
+ */
+const OVERLAP = /* wgsl */ `
+fn overlapPush(delta: vec2f, dist: f32, ri: f32, rj: f32) -> vec2f {
+  let rr = ri + rj;
+  if (dist >= rr) { return vec2f(0.0, 0.0); }
+  return delta * (${OVERLAP_STIFFNESS.toFixed(4)} * (rr - dist) / dist);
+}
+`;
+
 /** Deterministic unit vector for a coincident pair, antisymmetric in (a, b) */
 const PAIR_DIRECTION = /* wgsl */ `
 fn pairDirection(a: u32, b: u32) -> vec2f {
@@ -364,8 +376,10 @@ ${FORCE_PARAMS}
 const TILE: u32 = 64u;
 var<workgroup> tilePos: array<vec2f, 64>;
 var<workgroup> tileMass: array<f32, 64>;  // 0 = inactive
+var<workgroup> tileRadius: array<f32, 64>;
 
 ${PAIR_DIRECTION}
+${OVERLAP}
 ${SPRINGS_AND_GRAVITY}
 
 // ── Pass 1: all forces on node i ──
@@ -390,13 +404,16 @@ fn cs_forces(
   // through workgroup memory.
   // Every thread takes part in loading tiles (barriers need uniform flow).
   var force = vec2f(0.0, 0.0);
+  var contact = vec2f(0.0, 0.0);  // overlap pushes (divided by i's mass at the end)
   let G = params.gravitationalConstant;
+  let ri = select(0.0, sizes[min(i, n - 1u)] * params.radiusScale, inRange);
   let tiles = (n + TILE - 1u) / TILE;
   for (var t = 0u; t < tiles; t++) {
     let j = t * TILE + lid.x;
     if (j < n) {
       tilePos[lid.x] = positions[j];
       tileMass[lid.x] = select(0.0, massOf(j), sizes[j] > 0.0);
+      tileRadius[lid.x] = sizes[j] * params.radiusScale;
     } else {
       tileMass[lid.x] = 0.0;
     }
@@ -414,6 +431,7 @@ fn cs_forces(
           delta = pairDirection(i, jj) * dist;
         }
         force -= (delta / dist) * (G * tileMass[k] / (dist * dist));
+        if (ri > 0.0) { contact += overlapPush(delta, dist, ri, tileRadius[k]); }
       }
     }
     workgroupBarrier();
@@ -425,7 +443,7 @@ fn cs_forces(
     return;
   }
 
-  forces[i] = force + springsAndGravity(i, pos_i);
+  forces[i] = force + contact / massOf(i) + springsAndGravity(i, pos_i);
 }
 
 // ── Pass 2: Velocity integration + position update ──
@@ -600,6 +618,7 @@ export const GRID_FORCES_SHADER = /* wgsl */ `
 ${FORCE_PARAMS}
 ${CELL_OF}
 ${PAIR_DIRECTION}
+${OVERLAP}
 @group(0) @binding(0) var<uniform> params: ForceParams;
 @group(0) @binding(1) var<storage, read> positions: array<vec2f>;
 @group(0) @binding(2) var<storage, read> sizes: array<f32>;
@@ -627,6 +646,8 @@ fn cs_grid_forces(@builtin(global_invocation_id) gid: vec3u) {
   let g = i32(params.gridDim);
   let G = params.gravitationalConstant;
   var force = vec2f(0.0, 0.0);
+  var contact = vec2f(0.0, 0.0);
+  let ri = sizes[i] * params.radiusScale;
 
   for (var cy = 0; cy < g; cy++) {
     for (var cx = 0; cx < g; cx++) {
@@ -644,6 +665,9 @@ fn cs_grid_forces(@builtin(global_invocation_id) gid: vec3u) {
             delta = pairDirection(i, j) * dist;
           }
           force -= (delta / dist) * (G * massOf(j) / (dist * dist));
+          // Overlaps: only within the near cells (fine unless nodes are
+          // bigger than ~2 grid cells)
+          if (ri > 0.0) { contact += overlapPush(delta, dist, ri, sizes[j] * params.radiusScale); }
         }
       } else {
         // Far: the whole cell as one mass at its center of mass
@@ -656,6 +680,6 @@ fn cs_grid_forces(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  forces[i] = force + springsAndGravity(i, pos_i);
+  forces[i] = force + contact / massOf(i) + springsAndGravity(i, pos_i);
 }
 `;

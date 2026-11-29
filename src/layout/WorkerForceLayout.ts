@@ -159,6 +159,13 @@ export class WorkerForceLayout {
         this.worker?.postMessage({ type: 'unpin', node: nodeId });
     }
 
+    /** Node radius per unit of size changed (e.g. a new node size) */
+    setRadiusScale(scale: number): void {
+        this.opts = { ...this.opts, radiusScale: scale };
+        this.local.setRadiusScale(scale);
+        this.worker?.postMessage({ type: 'radius', scale });
+    }
+
     // =========================================================
     // Step / Start / Stop
     // =========================================================
