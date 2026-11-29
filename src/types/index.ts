@@ -185,6 +185,13 @@ export interface LayoutOptions {
     springLength?: number;
     /** Spring stiffness. Default: 0.08 */
     springConstant?: number;
+    /**
+     * How much edge weights scale their spring's stiffness:
+     * weight^influence (0: weights ignored, 1: proportional; capped
+     * at 50× for stability). A weight of 0 (or less) means no spring.
+     * Default: 1
+     */
+    edgeWeightInfluence?: number;
 
     // ── Central gravity ──
     /** Pull strength toward origin. Default: 0.003 */

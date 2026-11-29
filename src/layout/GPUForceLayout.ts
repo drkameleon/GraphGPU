@@ -19,13 +19,15 @@ import {
     GRID_COUNT_SHADER, GRID_SCAN_SHADER, GRID_SCATTER_SHADER,
     GRID_MASS_SHADER, GRID_FORCES_SHADER,
 } from '../shaders/index';
-import { resolveLayoutOptions } from './options';
+import { resolveLayoutOptions, springFactor } from './options';
 import type { Graph } from '../core/Graph';
 
 export interface GPUForceConfig {
     gravitationalConstant: number;
     springLength: number;
     springConstant: number;
+    /** Spring stiffness × weight^influence (0: weights ignored) */
+    edgeWeightInfluence: number;
     centralGravity: number;
     damping: number;
     timestep: number;
@@ -46,6 +48,7 @@ const DEFAULTS: GPUForceConfig = {
     gravitationalConstant: -0.25,
     springLength: 0.2,
     springConstant: 0.06,
+    edgeWeightInfluence: 1,
     centralGravity: 0.012,
     damping: 0.18,
     timestep: 0.35,
@@ -113,7 +116,7 @@ export class GPUForceLayout {
     private ownsPositions = true;
     private velocitiesBuffer!: GPUBuffer;
     private forcesBuffer!: GPUBuffer;
-    private neighborsBuffer!: GPUBuffer;   // CSR adjacency: neighbor ids
+    private neighborsBuffer!: GPUBuffer;   // CSR adjacency: (neighbor id, spring factor)
     private offsetsBuffer!: GPUBuffer;     // CSR adjacency: per-node start
     private sizesBuffer!: GPUBuffer;
     private pinnedBuffer!: GPUBuffer;      // per node: 1 = pinned
@@ -146,6 +149,7 @@ export class GPUForceLayout {
     private uploadedNodes = 0;
     private uploadedVersion = -1;
     private uploadedNeighbors = 0;
+    private uploadedWeights = -1;
 
     private target: PositionTarget | null;
     private sharing = false;
@@ -239,7 +243,7 @@ export class GPUForceLayout {
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         });
         this.neighborsBuffer = this.device.createBuffer({
-            size: nEdges * 2 * 4, // both directions
+            size: nEdges * 2 * 8, // both directions, 2 × u32 each
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         });
         this.offsetsBuffer = this.device.createBuffer({
@@ -383,12 +387,13 @@ export class GPUForceLayout {
      * own spring forces: no two threads write the same node.
      */
     private uploadAdjacency(n: number, e: number): void {
-        const { offsets, neighbors } = buildAdjacency(this.graph, n, e);
+        const { offsets, springs } = buildAdjacency(this.graph, n, e, this.config.edgeWeightInfluence);
         this.device.queue.writeBuffer(this.offsetsBuffer, 0, offsets);
-        if (neighbors.length > 0) {
-            this.device.queue.writeBuffer(this.neighborsBuffer, 0, neighbors);
+        if (springs.length > 0) {
+            this.device.queue.writeBuffer(this.neighborsBuffer, 0, springs);
         }
-        this.uploadedNeighbors = neighbors.length;
+        this.uploadedNeighbors = springs.length / 2;
+        this.uploadedWeights = this.graph.edgeWeightVersion;
     }
 
     /** Re-upload if nodes/edges were added or removed since the last upload */
@@ -401,7 +406,13 @@ export class GPUForceLayout {
     }
 
     private syncWithGraph(): void {
-        if (this.uploadedVersion === this.graph.structureVersion) return;
+        if (this.uploadedVersion === this.graph.structureVersion) {
+            // Only weights changed: just the spring factors
+            if (this.uploadedWeights !== this.graph.edgeWeightVersion) {
+                this.uploadAdjacency(this.uploadedNodes, this.graph.edgeSlots);
+            }
+            return;
+        }
         this.uploadData(false);
         this.prepareGrid();
         this.uploadParams();
@@ -803,8 +814,10 @@ export function buildAdjacency(
     graph: Graph,
     n: number,
     e: number,
-): { offsets: Uint32Array<ArrayBuffer>; neighbors: Uint32Array<ArrayBuffer> } {
+    weightInfluence: number = 1,
+): { offsets: Uint32Array<ArrayBuffer>; springs: Uint32Array<ArrayBuffer> } {
     const idx = graph.edgeIndices;
+    const weights = graph.edgeWeights;
     const offsets = new Uint32Array(n + 1);
 
     const usable = (i: number) => {
@@ -820,13 +833,19 @@ export function buildAdjacency(
     }
     for (let i = 0; i < n; i++) offsets[i + 1] += offsets[i];
 
-    const neighbors = new Uint32Array(offsets[n]);
+    // Interleaved (neighbor, spring factor as f32 bits)
+    const springs = new Uint32Array(offsets[n] * 2);
+    const factors = new Float32Array(springs.buffer);
     const fill = offsets.slice(0, n) as Uint32Array<ArrayBuffer>;
     for (let i = 0; i < e; i++) {
         if (!usable(i)) continue;
         const a = idx[i * 2], b = idx[i * 2 + 1];
-        neighbors[fill[a]++] = b;
-        neighbors[fill[b]++] = a;
+        const f = springFactor(weights[i], weightInfluence);
+        const ka = fill[a]++ * 2, kb = fill[b]++ * 2;
+        springs[ka] = b;
+        factors[ka + 1] = f;
+        springs[kb] = a;
+        factors[kb + 1] = f;
     }
-    return { offsets, neighbors };
+    return { offsets, springs };
 }

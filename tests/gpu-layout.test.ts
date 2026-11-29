@@ -117,6 +117,25 @@ describe('GPUForceLayout', () => {
         layout.destroy();
     });
 
+    it('re-uploads just the springs when an edge weight changes', async () => {
+        const g = randomGraph(20, 20);
+        const layout = new GPUForceLayout(fakeDevice(), g, { stepsPerFrame: 1, maxIterations: 1000, minVelocity: 0 });
+        await layout.start();
+        await flushFrames(1);
+        const inner = layout as unknown as { uploadAdjacency: () => void; uploadData: () => void };
+        const springs = vi.spyOn(inner, 'uploadAdjacency');
+        const all = vi.spyOn(inner, 'uploadData');
+
+        await flushFrames(2);
+        expect(springs).not.toHaveBeenCalled();
+        g.setEdgeWeight(0, 3);
+        await flushFrames(2);
+        expect(springs).toHaveBeenCalledTimes(1);
+        expect(all).not.toHaveBeenCalled();
+        expect(gpu.errors).toEqual([]);
+        layout.destroy();
+    });
+
     it('does nothing once destroyed', async () => {
         const g = randomGraph(5, 5);
         const layout = new GPUForceLayout(fakeDevice(), g);
@@ -128,9 +147,17 @@ describe('GPUForceLayout', () => {
     });
 });
 
+/** buildAdjacency, with the neighbor ids and spring factors split out */
+function adjacency(g: Graph, n = g.nodeSlots, influence?: number) {
+    const { offsets, springs } = buildAdjacency(g, n, g.edgeSlots, influence);
+    const factors = new Float32Array(springs.buffer);
+    const neighbors = springs.filter((_, k) => k % 2 === 0);
+    return { offsets, neighbors, factors: factors.filter((_, k) => k % 2 === 1) };
+}
+
 describe('buildAdjacency', () => {
     const lists = (g: Graph) => {
-        const { offsets, neighbors } = buildAdjacency(g, g.nodeSlots, g.edgeSlots);
+        const { offsets, neighbors } = adjacency(g);
         return Array.from({ length: g.nodeSlots }, (_, i) =>
             Array.from(neighbors.subarray(offsets[i], offsets[i + 1])).sort((a, b) => a - b));
     };
@@ -162,13 +189,13 @@ describe('buildAdjacency', () => {
         g.removeEdge(e);
         expect(lists(g)).toEqual([[], [2], [1]]);
 
-        const { offsets } = buildAdjacency(g, 2, g.edgeSlots);
+        const { offsets } = adjacency(g, 2);
         expect(Array.from(offsets)).toEqual([0, 0, 0]);
     });
 
     it('handles a large random graph consistently', () => {
         const g = randomGraph(500, 2000, 3);
-        const { offsets, neighbors } = buildAdjacency(g, g.nodeSlots, g.edgeSlots);
+        const { offsets, neighbors } = adjacency(g);
         let selfLoops = 0;
         for (const id of g.activeEdgeIds()) {
             if (g.edgeIndices[id * 2] === g.edgeIndices[id * 2 + 1]) selfLoops++;
@@ -176,6 +203,26 @@ describe('buildAdjacency', () => {
         expect(neighbors.length).toBe((2000 - selfLoops) * 2);
         expect(offsets[500]).toBe(neighbors.length);
         for (let i = 0; i < 500; i++) expect(offsets[i + 1]).toBeGreaterThanOrEqual(offsets[i]);
+    });
+
+    it("stores each spring's strength factor from the edge weight, on both ends", () => {
+        const g = new Graph();
+        for (let i = 0; i < 4; i++) g.addNode({ tag: 'n' });
+        g.addEdge({ tag: 'e', source: 0, target: 1 });              // default weight 1
+        g.addEdge({ tag: 'e', source: 0, target: 2, weight: 4 });
+        g.addEdge({ tag: 'e', source: 3, target: 0, weight: 0 });   // no spring
+        g.addEdge({ tag: 'e', source: 1, target: 2, weight: 1e6 }); // capped
+        const factorOf = (influence?: number) => {
+            const { offsets, neighbors, factors } = adjacency(g, g.nodeSlots, influence);
+            const out: Record<string, number> = {};
+            for (let i = 0; i < 4; i++) {
+                for (let k = offsets[i]; k < offsets[i + 1]; k++) out[`${i}-${neighbors[k]}`] = factors[k];
+            }
+            return out;
+        };
+        expect(factorOf()).toEqual({ '0-1': 1, '1-0': 1, '0-2': 4, '2-0': 4, '0-3': 0, '3-0': 0, '1-2': 50, '2-1': 50 });
+        expect(factorOf(0.5)['0-2']).toBe(2);
+        expect(Object.values(factorOf(0)).every((f) => f === 1)).toBe(true);
     });
 });
 

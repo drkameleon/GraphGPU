@@ -459,6 +459,7 @@ export class GraphGPU {
         barnesHutTheta?: number;
         springLength?: number;
         springConstant?: number;
+        edgeWeightInfluence?: number;
         centralGravity?: number;
         damping?: number;
         timestep?: number;
@@ -543,6 +544,7 @@ export class GraphGPU {
         gravitationalConstant?: number;
         springLength?: number;
         springConstant?: number;
+        edgeWeightInfluence?: number;
         centralGravity?: number;
         damping?: number;
         timestep?: number;

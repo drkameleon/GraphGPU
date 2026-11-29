@@ -273,3 +273,41 @@ describe('WorkerForceLayout: no Worker support', () => {
         layout.destroy();
     });
 });
+
+describe('WorkerForceLayout: edge weights', () => {
+    it('sends weights with the edges, and again when one changes', () => {
+        const { g, worker, layout } = setup(20, 20, { frameBudget: Infinity });
+        layout.start();
+        pump(worker, 3);
+        const frames = () => worker.sent.filter((m) => m.type === 'frame') as Extract<ForceWorkerRequest, { type: 'frame' }>[];
+        expect(frames().filter((m) => m.weights)).toHaveLength(1);
+        expect(frames()[0].weights!.length).toBe(frames()[0].edges!.length / 2);
+
+        const id = [...g.activeEdgeIds()][0];
+        g.setEdgeWeight(id, 7);
+        pump(worker, 3);
+        const withWeights = frames().filter((m) => m.weights);
+        expect(withWeights).toHaveLength(2);
+        // Weights only: the edges themselves didn't change
+        expect(withWeights[1].edges).toBeUndefined();
+        expect(Array.from(withWeights[1].weights!)).toContain(7);
+        layout.destroy();
+    });
+
+    it('runs the same weighted physics as the main thread', () => {
+        const { g, worker, layout } = setup(50, 80, { frameBudget: Infinity });
+        const ref = randomGraph(50, 80, 7);
+        let k = 0;
+        for (const id of g.activeEdgeIds()) {
+            const w = (k++ % 4) + 0.5;
+            g.setEdgeWeight(id, w);
+            ref.setEdgeWeight(id, w);
+        }
+        const refLayout = new ForceLayout(ref, { frameBudget: Infinity });
+        layout.start();
+        pump(worker, 6);
+        for (let i = 0; i < 6; i++) refLayout.advance();
+        expect(Array.from(g.positions.subarray(0, 100))).toEqual(Array.from(ref.positions.subarray(0, 100)));
+        layout.destroy();
+    });
+});

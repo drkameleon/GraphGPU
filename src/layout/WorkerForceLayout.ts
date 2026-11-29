@@ -99,6 +99,7 @@ export class WorkerForceLayout {
     private buffer: ArrayBuffer | null = null;
     /** What the worker has of the graph */
     private syncedStructure: number = -1;
+    private syncedWeights: number = -1;
     private syncedSizes: Float32Array = new Float32Array(0);
 
     onStart?: () => void;
@@ -267,10 +268,18 @@ export class WorkerForceLayout {
         const msg: ForceWorkerRequest = { type: 'frame', positions: positions.buffer };
         const transfer: Transferable[] = [positions.buffer];
 
-        if (g.structureVersion !== this.syncedStructure) {
+        const structureChanged = g.structureVersion !== this.syncedStructure;
+        if (structureChanged || g.edgeWeightVersion !== this.syncedWeights) {
+            // Weights go along with the edges (same order)
+            const { edges, weights } = this.activeEdges();
+            if (structureChanged) {
+                msg.edges = edges;
+                transfer.push(edges.buffer);
+            }
+            msg.weights = weights;
+            transfer.push(weights.buffer);
             this.syncedStructure = g.structureVersion;
-            msg.edges = this.activeEdges();
-            transfer.push(msg.edges.buffer);
+            this.syncedWeights = g.edgeWeightVersion;
         }
         const sizes = g.sizes.subarray(0, g.nodeSlots);
         if (!sameValues(sizes, this.syncedSizes)) {
@@ -319,18 +328,23 @@ export class WorkerForceLayout {
         this.frameId = requestAnimationFrame(() => this.sendFrame());
     }
 
-    /** Active edges, packed as [src, tgt, ...] */
-    private activeEdges(): Uint32Array {
+    /** Active edges, packed as [src, tgt, ...], and their weights */
+    private activeEdges(): { edges: Uint32Array; weights: Float32Array } {
         const g = this.graph;
         const idx = g.edgeIndices;
-        const out = new Uint32Array(g.numEdges * 2);
+        const w = g.edgeWeights;
+        const edges = new Uint32Array(g.numEdges * 2);
+        const weights = new Float32Array(g.numEdges);
         let k = 0;
-        for (let e = 0; e < g.edgeSlots && k < out.length; e++) {
+        for (let e = 0; e < g.edgeSlots && k < weights.length; e++) {
             if (!g.isEdgeActive(e)) continue;
-            out[k++] = idx[e * 2];
-            out[k++] = idx[e * 2 + 1];
+            edges[k * 2] = idx[e * 2];
+            edges[k * 2 + 1] = idx[e * 2 + 1];
+            weights[k++] = w[e];
         }
-        return k === out.length ? out : out.slice(0, k);
+        return k === weights.length
+            ? { edges, weights }
+            : { edges: edges.slice(0, k * 2), weights: weights.slice(0, k) };
     }
 }
 

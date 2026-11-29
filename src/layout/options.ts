@@ -3,6 +3,24 @@
 // ============================================================
 
 /**
+ * Cap on an edge's spring strength factor: stiffer springs than this
+ * make the integration unstable (k·dt² gets near 1).
+ */
+export const MAX_SPRING_FACTOR = 50;
+
+/**
+ * Spring strength factor of an edge from its weight: weight^influence
+ * (influence 0: all the same, 1: proportional), capped. Weights of 0,
+ * negative or NaN mean no spring.
+ */
+export function springFactor(weight: number, influence: number): number {
+    if (influence === 0) return 1;
+    if (!(weight > 0)) return 0;
+    const f = influence === 1 ? weight : Math.pow(weight, influence);
+    return f < MAX_SPRING_FACTOR ? f : MAX_SPRING_FACTOR;
+}
+
+/**
  * Merge layout options (later sources win), skipping unset
  * (undefined) values so they never override a default, and map
  * the legacy names (repulsion, attraction, gravity).

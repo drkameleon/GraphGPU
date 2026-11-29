@@ -27,6 +27,8 @@ export type ForceWorkerRequest =
         sizes?: Float32Array;
         /** Active edges as [src, tgt, ...], when they changed */
         edges?: Uint32Array;
+        /** Their weights (same order), when edges or weights changed */
+        weights?: Float32Array;
         /** First frame of a run: reset the run counters */
         restart?: boolean;
     }
@@ -55,6 +57,7 @@ export function createForceWorker(post: Post): (msg: ForceWorkerRequest) => void
         positions: new Float32Array(0),
         sizes: new Float32Array(0),
         edgeIndices: new Uint32Array(0),
+        edgeWeights: new Float32Array(0),
         isEdgeActive: () => true,
         dirtyNodes: false,
         dirtyEdges: false,
@@ -76,6 +79,7 @@ export function createForceWorker(post: Post): (msg: ForceWorkerRequest) => void
                     graph.edgeIndices = msg.edges;
                     graph.edgeSlots = msg.edges.length / 2;
                 }
+                if (msg.weights) graph.edgeWeights = msg.weights;
                 if (msg.restart) layout.restart();
 
                 const { energy, finished } = layout.advance();
