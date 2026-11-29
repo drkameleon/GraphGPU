@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { Graph } from '../src/core/Graph';
-import { NodeGrid } from '../src/interaction/SpatialIndex';
+import { NodeGrid, EdgeGrid } from '../src/interaction/SpatialIndex';
 import { seededRandom } from './helpers';
 
 /** Reference: the old brute-force hit test */
@@ -96,5 +96,42 @@ describe('NodeGrid: radius limits', () => {
         grid.build(g, 1); // radius 1
         expect(grid.query(0.5, 0, 0, 0.4)).toBeNull();
         expect(grid.query(0.3, 0, 0, 0.4)).toBe(0);
+    });
+});
+
+describe('EdgeGrid', () => {
+    it('finds exactly the edges whose boxes are near a point (vs brute force)', () => {
+        const rand = seededRandom(9);
+        const g = new Graph();
+        for (let i = 0; i < 300; i++) g.addNode({ tag: 'n', x: rand() * 20 - 10, y: rand() * 10 - 5 });
+        for (let i = 0; i < 900; i++) {
+            const a = Math.floor(rand() * 300);
+            // Some loops, some parallel edges, some very long ones
+            const b = i % 50 === 0 ? a : i % 7 === 0 ? (a + 1) % 300 : Math.floor(rand() * 300);
+            g.addEdge({ tag: 'e', source: a, target: b });
+            if (i % 9 === 0) g.addEdge({ tag: 'e', source: b, target: a });
+        }
+        g.removeEdge(5);
+        g.setNodeHidden(7, true);
+
+        const grid = new EdgeGrid();
+        grid.build(g, 0.06);
+        // The boxes, as the grid computes them, by brute force
+        const boxes = (grid as unknown as { boxes: Float64Array }).boxes;
+        const out = new Int32Array(g.edgeSlots);
+        for (let q = 0; q < 300; q++) {
+            const x = rand() * 24 - 12, y = rand() * 14 - 7, tol = rand() * 0.5;
+            const n = grid.near(x, y, tol, out);
+            const found = [...out.subarray(0, n)].sort((p, r) => p - r);
+            const expected: number[] = [];
+            for (let e = 0; e < g.edgeSlots; e++) {
+                if (Number.isNaN(boxes[e * 4])) continue;
+                if (x < boxes[e * 4] - tol || x > boxes[e * 4 + 2] + tol || y < boxes[e * 4 + 1] - tol || y > boxes[e * 4 + 3] + tol) continue;
+                expected.push(e);
+            }
+            expect(found).toEqual(expected);
+        }
+        // Removed and hidden edges aren't in it
+        expect(Number.isNaN(boxes[5 * 4])).toBe(true);
     });
 });
