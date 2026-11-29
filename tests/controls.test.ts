@@ -744,3 +744,103 @@ describe('InteractionController: curved edges', () => {
         expect(controls.hitTestEdge(ox, oy)).toBeNull();
     });
 });
+
+// -----------------------------------------------------------
+// Context menus & double clicks
+// -----------------------------------------------------------
+
+describe('InteractionController: context menus', () => {
+    function rightClick(x: number, y: number): MouseEvent {
+        const e = new MouseEvent('contextmenu', { clientX: x, clientY: y, button: 2, bubbles: true, cancelable: true });
+        canvas.dispatchEvent(e);
+        return e;
+    }
+
+    it('fires node, edge and canvas context menus, with the position', () => {
+        const edge = graph.addEdge({ tag: 'e', source: a, target: b });
+        const log: [string, unknown, number | undefined][] = [];
+        for (const t of ['node:contextmenu', 'edge:contextmenu', 'canvas:contextmenu'] as const) {
+            controls.on(t, (e) => log.push([t, (e.target as { id?: number } | null)?.id, e.x]));
+        }
+        expect(rightClick(400, 300).defaultPrevented).toBe(true);
+        expect(rightClick(550, 300).defaultPrevented).toBe(true);
+        expect(rightClick(100, 100).defaultPrevented).toBe(true);
+        expect(log).toEqual([['node:contextmenu', a, 400], ['edge:contextmenu', edge, 550], ['canvas:contextmenu', undefined, 100]]);
+    });
+
+    it("leaves the browser's menu alone where nobody listens", () => {
+        controls.on('node:contextmenu', () => {});
+        expect(rightClick(100, 100).defaultPrevented).toBe(false);
+        expect(rightClick(400, 300).defaultPrevented).toBe(true);
+    });
+
+    it("doesn't drag, pan or select with the right button", () => {
+        const log = record('node:select', 'node:click', 'canvas:pan', 'node:dragstart');
+        fire('pointerdown', 400, 300, { button: 2 });
+        fire('pointermove', 450, 300, { button: 2 });
+        fire('pointerup', 450, 300, { button: 2 });
+        expect(log).toEqual([]);
+    });
+
+    describe('long press (touch)', () => {
+        beforeEach(() => vi.useFakeTimers());
+        afterEach(() => vi.useRealTimers());
+
+        it('opens the context menu instead of clicking', () => {
+            const log = record('node:contextmenu', 'node:click', 'node:select');
+            fire('pointerdown', 400, 300, { pointerType: 'touch' });
+            vi.advanceTimersByTime(499);
+            expect(log).toEqual([]);
+            vi.advanceTimersByTime(1);
+            expect(log).toEqual(['node:contextmenu']);
+            fire('pointerup', 400, 300, { pointerType: 'touch' });
+            expect(log).toEqual(['node:contextmenu']);
+            // ...and the browser's own contextmenu that may follow is swallowed
+            const native = new MouseEvent('contextmenu', { clientX: 400, clientY: 300, cancelable: true });
+            canvas.dispatchEvent(native);
+            expect(native.defaultPrevented).toBe(true);
+            expect(log).toEqual(['node:contextmenu']);
+        });
+
+        it('is cancelled by moving, lifting the finger, or a second finger', () => {
+            const log = record('node:contextmenu', 'canvas:contextmenu');
+            fire('pointerdown', 400, 300, { pointerType: 'touch' });
+            fire('pointermove', 420, 300, { pointerType: 'touch' });
+            vi.advanceTimersByTime(600);
+            fire('pointerup', 420, 300, { pointerType: 'touch' });
+            fire('pointerdown', 100, 100, { pointerType: 'touch' });
+            fire('pointerup', 100, 100, { pointerType: 'touch' });
+            vi.advanceTimersByTime(600);
+            fire('pointerdown', 100, 100, { pointerType: 'touch', pointerId: 1 });
+            fire('pointerdown', 200, 100, { pointerType: 'touch', pointerId: 2 });
+            vi.advanceTimersByTime(600);
+            expect(log).toEqual([]);
+        });
+
+        it('only starts when someone listens', () => {
+            const log = record('node:click');
+            fire('pointerdown', 400, 300, { pointerType: 'touch' });
+            vi.advanceTimersByTime(600);
+            fire('pointerup', 400, 300, { pointerType: 'touch' });
+            expect(log).toEqual(['node:click']); // still a (slow) tap
+        });
+    });
+});
+
+describe('InteractionController: double clicks', () => {
+    function dblclick(x: number, y: number): void {
+        canvas.dispatchEvent(new MouseEvent('dblclick', { clientX: x, clientY: y, bubbles: true }));
+    }
+
+    it('fires node, edge and canvas double clicks', () => {
+        const edge = graph.addEdge({ tag: 'e', source: a, target: b });
+        const log: [string, unknown][] = [];
+        for (const t of ['node:dblclick', 'edge:dblclick', 'canvas:dblclick'] as const) {
+            controls.on(t, (e) => log.push([t, (e.target as { id?: number } | null)?.id]));
+        }
+        dblclick(400, 300);
+        dblclick(550, 300);
+        dblclick(100, 100);
+        expect(log).toEqual([['node:dblclick', a], ['edge:dblclick', edge], ['canvas:dblclick', undefined]]);
+    });
+});
