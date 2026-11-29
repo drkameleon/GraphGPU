@@ -650,6 +650,71 @@ describe('Renderer: errors', () => {
     });
 });
 
+describe('Renderer: device limits', () => {
+    async function withLimits(adapterLimits: Record<string, number>, deviceLimits: Record<string, number> = {}) {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        gpu.adapterLimits = adapterLimits;
+        gpu.deviceLimits = deviceLimits;
+        const h = new GraphGPU({ canvas: c, pixelRatio: 1 });
+        const errors: { kind: string; message: string }[] = [];
+        h.on('error', (e) => errors.push(e.target as { kind: string; message: string }));
+        await h.init();
+        return { h, c, errors };
+    }
+
+    it('asks for the limits the adapter offers, beyond the defaults', async () => {
+        const { h, c } = await withLimits({
+            maxBufferSize: 2 ** 31, maxStorageBufferBindingSize: 2 ** 30,
+            maxComputeWorkgroupsPerDimension: 65535, maxTextureDimension2D: 16384,
+        });
+        // Only what's needed, and only where it's more than the default
+        expect(gpu.requestedLimits).toEqual({ maxBufferSize: 2 ** 31, maxStorageBufferBindingSize: 2 ** 30 });
+        h.destroy();
+        c.remove();
+    });
+
+    it('draws what fits and reports the rest, instead of failing', async () => {
+        // Room for 1000 edges (12 B each) and 512 nodes (16 B of color each)
+        const { h, c, errors } = await withLimits({}, { maxBufferSize: 12_000, maxStorageBufferBindingSize: 8 * 512 });
+        for (let i = 0; i < 600; i++) h.put('n');
+        for (let i = 0; i < 1500; i++) h.link(i % 600, 'e', (i * 7 + 1) % 600);
+        await flushFrames(2);
+        expect(gpu.errors).toEqual([]);
+        expect(gpu.draws.slice(-2)).toEqual([[6, 1000], [6, 512]]);
+        expect(errors.map((e) => e.kind)).toEqual(['limit', 'limit']);
+        expect(errors[0].message).toMatch(/600 nodes don't fit .* only the first 512 are drawn/);
+        expect(errors[1].message).toMatch(/1500 edges don't fit .* only the first 1000 are drawn/);
+        h.destroy();
+        c.remove();
+    });
+
+    it("refuses to run the GPU layout on a graph that doesn't fit", async () => {
+        const { h, c } = await withLimits({}, { maxStorageBufferBindingSize: 16 * 100 });
+        for (let i = 0; i < 20; i++) h.put('n');
+        for (let i = 0; i < 150; i++) h.link(i % 20, 'e', (i + 1) % 20);
+        await expect(h.startGPULayout()).rejects.toThrow(/150 edges are too many for the GPU layout/);
+        expect((h as unknown as { gpuLayout: unknown }).gpuLayout).toBeNull();
+        h.destroy();
+        c.remove();
+    });
+
+    it('stops the GPU layout (and says why) when the graph outgrows the device', async () => {
+        const { h, c, errors } = await withLimits({}, { maxStorageBufferBindingSize: 16 * 100 });
+        for (let i = 0; i < 20; i++) h.put('n');
+        await h.startGPULayout({ maxIterations: 1000 });
+        await flushFrames(2);
+        for (let i = 0; i < 150; i++) h.link(i % 20, 'e', (i + 1) % 20);
+        await flushFrames(2);
+        expect(errors.map((e) => e.kind)).toEqual(['limit']);
+        expect(errors[0].message).toMatch(/too many for the GPU layout/);
+        expect(gpu.errors).toEqual([]);
+        h.destroy();
+        c.remove();
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');

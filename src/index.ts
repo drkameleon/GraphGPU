@@ -226,7 +226,10 @@ export class GraphGPU {
         this.autoLayoutPending = false;
         switch (this.options.layout?.type) {
             case 'force': this.startLayout(); break;
-            case 'force-gpu': void this.startGPULayout(); break;
+            case 'force-gpu':
+                // Too big for the device: say so (nobody awaits this one)
+                this.startGPULayout().catch((err: Error) => this.renderer.report('limit', err.message));
+                break;
             case 'circular':
             case 'grid':
             case 'hierarchical':
@@ -739,10 +742,18 @@ export class GraphGPU {
         const config = resolveLayoutOptions<Partial<GPUForceConfig>>(
             { radiusScale: this.radiusScale() }, this.options.layout, opts,
         );
-        this.gpuLayout = new GPUForceLayout(device, this.graph, config, this.renderer);
-        this.wireLayoutEvents(this.gpuLayout);
-        for (const slot of this.pins) this.gpuLayout.pin(slot);
-        await this.gpuLayout.start();
+        const layout = new GPUForceLayout(device, this.graph, config, this.renderer);
+        this.gpuLayout = layout;
+        this.wireLayoutEvents(layout);
+        layout.onError = (message) => this.renderer.report('limit', message);
+        for (const slot of this.pins) layout.pin(slot);
+        try {
+            await layout.start();
+        } catch (err) {
+            // Doesn't fit the device (RangeError, with what's too big)
+            if (this.gpuLayout === layout) this.stopGPULayout();
+            throw err;
+        }
     }
 
     /**

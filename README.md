@@ -213,7 +213,9 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 `layout:start` · `layout:tick` (`{ iteration, energy }`) · `layout:stop` · `render:frame` (render stats: `fps`, `frameTime`, `nodeCount`, `edgeCount`, ...)
 
 ```typescript
-`error` (`{ kind, message }`): GPU validation errors, failed allocations (saying what for), and a lost device that couldn't be recovered (`kind: 'device-lost'`). Each distinct error is reported once per device.
+`error` (`{ kind, message }`): GPU validation errors, failed allocations (saying what for), a lost device that couldn't be recovered (`kind: 'device-lost'`), and graphs too big for the device (`kind: 'limit'`). Each distinct error is reported once per device.
+
+The device is created with the GPU's own buffer limits (often 2–4 GiB) rather than WebGPU's defaults (256 MiB buffers, 128 MiB storage bindings), so the renderer fits ~22M edges per 256 MiB of `maxBufferSize`. A graph that doesn't fit is drawn in part, with a `limit` error; `startGPULayout()` rejects with a `RangeError` saying what's too big.
 
 ```typescript
 g.on('layout:stop', () => g.fitView());

@@ -31,6 +31,12 @@ export const gpu = {
     allocationLimit: Infinity,
     /** requestAdapter() finds nothing (e.g. the GPU process keeps crashing) */
     noAdapter: false,
+    /** What the fake adapter offers (devices get WebGPU's defaults unless they ask) */
+    adapterLimits: {} as Record<string, number>,
+    /** requiredLimits of the last requestDevice() */
+    requestedLimits: undefined as Record<string, number> | undefined,
+    /** Limits forced onto new devices (e.g. smaller than the defaults, to hit them) */
+    deviceLimits: {} as Record<string, number>,
 };
 
 /** Fire an uncaptured GPU error on the most recent device */
@@ -99,7 +105,7 @@ interface FakeCommands {
     copies: (() => void)[];
 }
 
-export function fakeDevice(): GPUDevice {
+export function fakeDevice(limits?: Record<string, number>): GPUDevice {
     let positions: FakeBuffer | null = null;
     let lose: (reason: string) => void = () => {};
     const lost = new Promise<GPUDeviceLostInfo>((resolve) => {
@@ -197,6 +203,7 @@ export function fakeDevice(): GPUDevice {
         },
         lost,
         lose,
+        limits: limits ?? {},
         destroy() { lose('destroyed'); },
     };
     return device as unknown as GPUDevice;
@@ -217,8 +224,10 @@ export const WEBGPU_GLOBALS: Record<string, Record<string, number>> = {
 export function fakeNavigatorGPU() {
     return {
         requestAdapter: async () => gpu.noAdapter ? null : ({
-            requestDevice: async () => {
-                const device = fakeDevice();
+            limits: gpu.adapterLimits,
+            requestDevice: async (desc?: GPUDeviceDescriptor) => {
+                gpu.requestedLimits = desc?.requiredLimits as Record<string, number> | undefined;
+                const device = fakeDevice({ ...gpu.requestedLimits, ...gpu.deviceLimits });
                 gpu.devices.push(device);
                 return device;
             },
@@ -248,4 +257,7 @@ export function resetGPU(): void {
     gpu.stepDelta = 1;
     gpu.allocationLimit = Infinity;
     gpu.noAdapter = false;
+    gpu.adapterLimits = {};
+    gpu.requestedLimits = undefined;
+    gpu.deviceLimits = {};
 }
