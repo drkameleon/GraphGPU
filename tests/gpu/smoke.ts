@@ -856,7 +856,7 @@ function degreeMasses(g: Graph, n: number): Float64Array {
     const approx = new GPUForceLayout(device, pg, {
         gravitationalConstant: P.G, springLength: P.L, springConstant: P.K,
         centralGravity: P.C, damping: 0, timestep: P.dt, maxVelocity: 1e9, radiusScale: P.R,
-        approximateRepulsion: true,
+        approximateRepulsion: 'grid',
     });
     await approx.step(1);
     const gridErr = await device.popErrorScope();
@@ -878,6 +878,94 @@ function degreeMasses(g: Graph, n: number): Float64Array {
     console.log(`  grid error vs exact: median ${(median * 100).toFixed(2)}%, p99 ${(p99 * 100).toFixed(2)}%, max ${(errors[N - 1] * 100).toFixed(2)}% (of the mean force)`);
     check('grid repulsion stays close to exact', median < 0.005 && p99 < 0.01, `median ${(median * 100).toFixed(2)}%, p99 ${(p99 * 100).toFixed(2)}%`);
     approx.destroy();
+}
+
+// -----------------------------------------------------------
+// Barnes-Hut vs the grid vs exact, on an uneven graph (dense
+// clusters + a sparse periphery, like real data)
+// -----------------------------------------------------------
+
+{
+    const N = 20000;
+    const P = { G: -0.25, L: 0.2, K: 0.06, C: 0.012, dt: 0.1, R: 0.001 };
+    let seed = 4242;
+    const rand = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
+    const gauss = () => Math.sqrt(-2 * Math.log(rand() + 1e-12)) * Math.cos(2 * Math.PI * rand());
+    const centers = [[-0.6, -0.4, 0.03], [0.5, 0.3, 0.06], [0.1, -0.7, 0.015], [-0.3, 0.6, 0.1]];
+    const build = () => {
+        const pg = new Graph({ maxNodes: N, maxEdges: N });
+        seed = 4242;
+        for (let i = 0; i < N; i++) {
+            if (i % 10 === 0) {
+                pg.addNode({ tag: 'n', x: rand() * 4 - 2, y: rand() * 4 - 2 });   // periphery
+            } else {
+                const [cx, cy, s] = centers[i % centers.length];
+                pg.addNode({ tag: 'n', x: cx + gauss() * s, y: cy + gauss() * s });
+            }
+        }
+        for (let i = 0; i < N; i++) pg.addEdge({ tag: 'r', source: Math.floor(rand() * N), target: Math.floor(rand() * N) });
+        return pg;
+    };
+    const base = build();
+    const x0 = Float64Array.from(base.positions.subarray(0, N * 2));
+    const mass = degreeMasses(base, N);
+
+    // Exact repulsion only (springs, gravity and overlaps are the same in every mode)
+    const ref = new Float64Array(N * 2);
+    for (let i = 0; i < N; i++) {
+        const xi = x0[i * 2], yi = x0[i * 2 + 1];
+        let fx = 0, fy = 0;
+        for (let j = 0; j < N; j++) {
+            if (j === i) continue;
+            const dx = xi - x0[j * 2], dy = yi - x0[j * 2 + 1];
+            const d2 = dx * dx + dy * dy;
+            if (d2 < 1e-8) continue;
+            const d = Math.sqrt(d2);
+            const mag = P.G * mass[j] / d2;
+            fx -= (dx / d) * mag;
+            fy -= (dy / d) * mag;
+        }
+        ref[i * 2] = fx;
+        ref[i * 2 + 1] = fy;
+    }
+    let meanForce = 0;
+    for (let i = 0; i < N; i++) meanForce += Math.hypot(ref[i * 2], ref[i * 2 + 1]);
+    meanForce /= N;
+
+    // The GPU's repulsion alone: its step, minus a step with no repulsion
+    const stepOf = async (mode: boolean | 'tree' | 'grid', G: number) => {
+        const pg = build();
+        const layout = new GPUForceLayout(device, pg, {
+            gravitationalConstant: G, springLength: P.L, springConstant: P.K,
+            centralGravity: P.C, damping: 0, timestep: P.dt, maxVelocity: 1e9, radiusScale: 0,
+            approximateRepulsion: mode,
+        });
+        await layout.step(1);
+        layout.destroy();
+        return Float64Array.from(pg.positions.subarray(0, N * 2));
+    };
+    device.pushErrorScope('validation');
+    const none = await stepOf('tree', 0);
+    const errorsOf = async (mode: 'tree' | 'grid') => {
+        const after = await stepOf(mode, P.G);
+        const errors: number[] = [];
+        for (let i = 0; i < N; i++) {
+            const gx = (after[i * 2] - none[i * 2]) / (P.dt * P.dt);
+            const gy = (after[i * 2 + 1] - none[i * 2 + 1]) / (P.dt * P.dt);
+            errors.push(Math.hypot(gx - ref[i * 2], gy - ref[i * 2 + 1]) / meanForce);
+        }
+        errors.sort((a, b) => a - b);
+        return { median: errors[Math.floor(N * 0.5)], p99: errors[Math.floor(N * 0.99)], max: errors[N - 1] };
+    };
+    const tree = await errorsOf('tree');
+    const grid = await errorsOf('grid');
+    await device.queue.onSubmittedWorkDone();
+    const treeErr = await device.popErrorScope();
+    const pct = (e: { median: number; p99: number; max: number }) =>
+        `median ${(e.median * 100).toFixed(2)}%, p99 ${(e.p99 * 100).toFixed(2)}%, max ${(e.max * 100).toFixed(2)}%`;
+    console.log(`  uneven graph, error vs exact (of the mean force): tree ${pct(tree)}; grid ${pct(grid)}`);
+    check('Barnes-Hut has no validation errors', treeErr === null, treeErr?.message);
+    check('Barnes-Hut stays close to exact on uneven graphs', tree.median < 0.01 && tree.p99 < 0.05, pct(tree));
 }
 
 // Destroys the device too, so it goes last

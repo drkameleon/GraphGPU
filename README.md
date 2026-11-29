@@ -78,7 +78,7 @@ setTimeout(() => g.fitView(), 2000);
 - **Render on demand** — frames are only drawn when something changes: an idle graph costs nothing
 - **GPU culling** — on big graphs, a compute pass keeps just what's on screen (in order, so nothing flickers) and the draws only cover that: zoomed into a corner of a huge graph, the cost follows what you see
 - **Physics** — gravitational repulsion, Hooke spring edges, central gravity, viscous damping
-- **Dual layout engines** — CPU force layout with Barnes-Hut O(n log n) repulsion (optionally in a Web Worker, off the main thread), GPU compute shaders for large graphs (writing straight into the render buffers, no per-frame copies)
+- **Dual layout engines** — CPU force layout with Barnes-Hut O(n log n) repulsion (optionally in a Web Worker, off the main thread), GPU compute shaders for large graphs (Barnes-Hut too, writing straight into the render buffers, no per-frame copies); `startLayout()` picks the GPU for 5000+ nodes when WebGPU is there (`layout.engine`)
 - **Multigraphs** — parallel edges (either direction) curve apart, self-loops loop next to their node; picking and edge labels follow the curves
 - **Static layouts** — circular and grid arrangements, grouped by tag and spaced by node size
 - **Animated mode** — live physics simulation with interactive drag (pinned nodes, elastic rebalancing)
@@ -211,7 +211,7 @@ Node and edge ids are never reused: once a node is removed, its id stops working
 
 | Method | Description |
 |--------|-------------|
-| `startLayout(opts?)` | Start CPU force-directed layout (in a Web Worker for 2000+ nodes, or as `useWorker` says) |
+| `startLayout(opts?)` | Start force-directed layout: on the GPU for 5000+ nodes (WebGPU), else on the CPU (in a Web Worker for 2000+ nodes); `engine: 'gpu' \| 'cpu'` forces it |
 | `stopLayout()` | Stop the running layout |
 | `stabilize(opts?)` | Run the CPU layout until settled (or `iterations` ticks), as fast as it goes, yielding to the page in between (`onProgress(iteration, energy)`); resolves with the ticks run. E.g. `await g.stabilize(); g.fitView()` |
 | `stepLayout(n?)` | Run N layout steps synchronously, on the main thread (blocks until done) |
@@ -363,8 +363,10 @@ g.startLayout({
 > ```
 > Works with bundlers (Vite, webpack) and the standalone build, with no config: if the worker script isn't where it should be (e.g. a dev server pre-bundled the library into one file), the worker loads the library's own bundle instead. Only if that fails too does the layout run on the main thread, with a console hint.
 
+> **GPU by default for big graphs**: with WebGPU, `startLayout()` (and `layout: { type: 'force' }`) runs graphs of 5000+ nodes on the GPU layout (`engine: 'auto'`); `engine: 'gpu'` / `'cpu'` force it. Asking for CPU-only settings (`useWorker`, `barnesHutTheta`) keeps it on the CPU, and so do live physics (animated mode), `stabilize()` and `stepLayout()`. If the graph doesn't fit the device, it says so (`'limit'` error) and runs on the CPU.
+
 > [!NOTE]
-> The CPU layout uses Barnes-Hut quadtree approximation for O(n log n) repulsion. For exact (but slower) O(n²) computation, set `barnesHutTheta: 0`. The GPU layout runs the same physics model on compute shaders: exact all-pairs repulsion tiled through workgroup memory, and race-free springs (every node sums its own, from a per-node edge list).
+> The CPU layout uses Barnes-Hut quadtree approximation for O(n log n) repulsion. For exact (but slower) O(n²) computation, set `barnesHutTheta: 0`. The GPU layout runs the same physics model on compute shaders: exact all-pairs repulsion tiled through workgroup memory (Barnes-Hut above 16k nodes: a quadtree rebuilt on the GPU every step, `approximateRepulsion`), and race-free springs (every node sums its own, from a per-node edge list).
 
 ### Performance
 

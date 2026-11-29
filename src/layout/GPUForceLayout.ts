@@ -18,6 +18,7 @@ import {
     FORCE_COMPUTE_SHADER,
     GRID_COUNT_SHADER, GRID_SCAN_SHADER, GRID_SCATTER_SHADER,
     GRID_MASS_SHADER, GRID_FORCES_SHADER,
+    TREE_REDUCE_SHADER, TREE_FORCES_SHADER,
 } from '../shaders/index';
 import { resolveLayoutOptions, springFactor, baseMass, DEFAULT_RADIUS_SCALE } from './options';
 import type { Graph } from '../core/Graph';
@@ -42,11 +43,14 @@ export interface GPUForceConfig {
     stepsPerFrame: number;
     maxIterations: number;
     /**
-     * Approximate repulsion with a uniform grid (exact for nearby nodes,
-     * cell centers of mass for far ones): O(n·√n) instead of O(n²).
-     * 'auto' (default) enables it above 16k nodes.
+     * Approximate repulsion instead of exact all-pairs (O(n²)):
+     * - true / 'tree': Barnes-Hut, over a quadtree built on the GPU every
+     *   step (exact for nearby nodes, cells for far ones, coarser the
+     *   farther): O(n log n), and accurate on uneven graphs too
+     * - 'grid': a uniform grid (exact nearby, per cell beyond): O(n·g²)
+     * - 'auto' (default): the tree above 16k nodes
      */
-    approximateRepulsion: boolean | 'auto';
+    approximateRepulsion: boolean | 'auto' | 'tree' | 'grid';
     /** Stop once the fastest node moves slower than this (per step) */
     minVelocity: number;
 }
@@ -74,8 +78,11 @@ const STABLE_READBACKS = 3;
 
 const WORKGROUP_SIZE = 64;
 
-/** 'auto' switches to grid-approximated repulsion above this many nodes */
+/** 'auto' switches to approximated (tree) repulsion above this many nodes */
 const GRID_THRESHOLD = 16384;
+
+/** Barnes-Hut: at most this many leaves per side (2^9: 262k leaves) */
+const TREE_MAX_DIM = 512;
 
 /** Re-fit the grid to the graph's bounds every this many frames */
 const GRID_REFIT_FRAMES = 15;
@@ -500,6 +507,8 @@ export class GPUForceLayout {
         f32[12] = this.gridCellSize;
         f32[13] = this.baseMass;
         f32[14] = this.config.preventOverlap ? this.config.radiusScale : 0;
+        // Barnes-Hut: the leaves come after the levels above them
+        u32[15] = this.grid && this.gridMode === 'tree' ? (this.gridDim * this.gridDim - 1) / 3 : 0;
         this.device.queue.writeBuffer(this.paramsBuffer, 0, buf);
     }
 
@@ -510,7 +519,12 @@ export class GPUForceLayout {
     private grid: {
         count: GridKernel; scan: GridKernel; scatter: GridKernel;
         mass: GridKernel; forces: GridKernel;
+        reduce: GridKernel; treeForces: GridKernel;
     } | null = null;
+    /** Barnes-Hut: per level above the leaves, its uniform and bind group */
+    private treeLevels: { uniform: GPUBuffer; bindGroup?: GPUBindGroup }[] = [];
+    /** The grid's mode (cells, buffers and kernels differ) */
+    private gridMode: 'grid' | 'tree' = 'tree';
     private cellOf: GPUBuffer | null = null;
     private sorted: GPUBuffer | null = null;
     private cellCount: GPUBuffer | null = null;
@@ -520,6 +534,7 @@ export class GPUForceLayout {
     private gridDim = 0;
     private gridNodes = 0;       // node capacity of the grid buffers
     private gridCells = 0;       // cell capacity of the grid buffers
+    private massCells = 0;       // cell capacity of the mass buffer (the whole tree)
     private gridMinX = 0;
     private gridMinY = 0;
     private gridCellSize = 1;
@@ -527,7 +542,17 @@ export class GPUForceLayout {
 
     private usesGrid(): boolean {
         const a = this.config.approximateRepulsion;
-        return a === true || (a === 'auto' && this.uploadedNodes > GRID_THRESHOLD);
+        return a === true || a === 'tree' || a === 'grid' || (a === 'auto' && this.uploadedNodes > GRID_THRESHOLD);
+    }
+
+    /** Barnes-Hut (or the uniform grid) */
+    private usesTree(): boolean {
+        return this.config.approximateRepulsion !== 'grid';
+    }
+
+    /** Barnes-Hut: tree levels (the grid has 2^levels cells per side) */
+    private get treeDepth(): number {
+        return Math.log2(this.gridDim);
     }
 
     private kernel(code: string, entryPoint: string, bindings: BindingType[]): GridKernel {
@@ -553,14 +578,23 @@ export class GPUForceLayout {
                 scatter: this.kernel(GRID_SCATTER_SHADER, 'cs_grid_scatter', [U, R, S, S]),
                 mass: this.kernel(GRID_MASS_SHADER, 'cs_grid_mass', [U, R, R, R, S, S, R]),
                 forces: this.kernel(GRID_FORCES_SHADER, 'cs_grid_forces', [U, R, R, R, R, S, R, R, R]),
+                reduce: this.kernel(TREE_REDUCE_SHADER, 'cs_tree_reduce', [U, S]),
+                treeForces: this.kernel(TREE_FORCES_SHADER, 'cs_tree_forces', [U, R, R, R, R, S, R, R, R]),
             };
         }
 
-        // ~√(5·√n) cells per side balances near (exact) and far (per-cell) work
         const n = this.uploadedNodes;
-        const dim = Math.max(8, Math.min(128, Math.round(Math.sqrt(5 * Math.sqrt(n)))));
+        const tree = this.usesTree();
+        // Grid: ~√(5·√n) cells per side balances near (exact) and far (per-cell) work.
+        // Tree: about a node per leaf (a power of 2 per side)
+        const dim = tree
+            ? Math.max(16, Math.min(TREE_MAX_DIM, 2 ** Math.ceil(Math.log2(Math.sqrt(Math.max(1, n))))))
+            : Math.max(8, Math.min(128, Math.round(Math.sqrt(5 * Math.sqrt(n)))));
         const cells = dim * dim;
-        let changed = false;
+        // The tree keeps every level above the leaves too
+        const massCells = tree ? (4 * cells - 1) / 3 : cells;
+        let changed = tree !== (this.gridMode === 'tree') && this.gridCells > 0;
+        this.gridMode = tree ? 'tree' : 'grid';
 
         if (this.nodeCapacity > this.gridNodes) {
             this.cellOf?.destroy();
@@ -570,7 +604,7 @@ export class GPUForceLayout {
             this.gridNodes = this.nodeCapacity;
             changed = true;
         }
-        if (cells > this.gridCells) {
+        if (cells > this.gridCells || massCells > this.massCells) {
             this.cellCount?.destroy();
             this.cellStart?.destroy();
             this.cellCursor?.destroy();
@@ -578,13 +612,24 @@ export class GPUForceLayout {
             this.cellCount = this.storage(cells * 4);
             this.cellStart = this.storage((cells + 1) * 4);
             this.cellCursor = this.storage(cells * 4);
-            this.cellMass = this.storage(cells * 16);
+            this.cellMass = this.storage(massCells * 16);
             this.gridCells = cells;
+            this.massCells = massCells;
             changed = true;
         }
         if (changed || dim !== this.gridDim) {
             this.gridDim = dim;
             this.fitGrid();
+        }
+        if (tree) {
+            // A uniform per level above the leaves (1 .. depth - 1)
+            const depth = this.treeDepth;
+            while (this.treeLevels.length < depth - 1) {
+                const uniform = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+                this.device.queue.writeBuffer(uniform, 0, new Uint32Array([this.treeLevels.length + 1, 0, 0, 0]));
+                this.treeLevels.push({ uniform });
+                changed = true;
+            }
         }
         if (changed || !this.grid.count.bindGroup) this.createGridBindGroups();
     }
@@ -616,6 +661,19 @@ export class GPUForceLayout {
             this.paramsBuffer, this.positionsBuffer, this.sizesBuffer, this.neighborsBuffer,
             this.offsetsBuffer, this.forcesBuffer, this.cellStart!, this.sorted!, this.cellMass!,
         ]);
+        bind(grid.treeForces, [
+            this.paramsBuffer, this.positionsBuffer, this.sizesBuffer, this.neighborsBuffer,
+            this.offsetsBuffer, this.forcesBuffer, this.cellStart!, this.sorted!, this.cellMass!,
+        ]);
+        for (const level of this.treeLevels) {
+            level.bindGroup = this.device.createBindGroup({
+                layout: grid.reduce.layout,
+                entries: [
+                    { binding: 0, resource: { buffer: level.uniform } },
+                    { binding: 1, resource: { buffer: this.cellMass! } },
+                ],
+            });
+        }
     }
 
     /**
@@ -674,7 +732,17 @@ export class GPUForceLayout {
                 run(g.scan, 1);
                 run(g.scatter, groups);
                 run(g.mass, cellGroups);
-                run(g.forces, groups);
+                if (this.gridMode === 'tree') {
+                    // The levels above the leaves, bottom-up
+                    pass.setPipeline(g.reduce.pipeline);
+                    for (let l = this.treeDepth - 1; l >= 1; l--) {
+                        pass.setBindGroup(0, this.treeLevels[l - 1].bindGroup!);
+                        pass.dispatchWorkgroups(Math.ceil(4 ** l / WORKGROUP_SIZE));
+                    }
+                    run(g.treeForces, groups);
+                } else {
+                    run(g.forces, groups);
+                }
             } else {
                 pass.setPipeline(this.forcesPipeline);
                 pass.setBindGroup(0, this.bindGroup);
@@ -881,6 +949,7 @@ export class GPUForceLayout {
         for (const b of [this.cellOf, this.sorted, this.cellCount, this.cellStart, this.cellCursor, this.cellMass]) {
             b?.destroy();
         }
+        for (const level of this.treeLevels) level.uniform.destroy();
         this.readbackBuffer?.destroy();
     }
 }

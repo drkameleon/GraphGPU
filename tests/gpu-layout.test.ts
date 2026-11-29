@@ -226,17 +226,35 @@ describe('buildAdjacency', () => {
     });
 });
 
-describe('GPUForceLayout: grid repulsion', () => {
-    it("'auto' uses the grid only for large graphs", async () => {
+describe('GPUForceLayout: approximated repulsion', () => {
+    it("'auto' uses Barnes-Hut only for large graphs", async () => {
         const small = new GPUForceLayout(fakeDevice(), randomGraph(1000, 1000), { stepsPerFrame: 1 });
         await small.step(1);
-        expect(gpu.entryPoints).not.toContain('cs_grid_forces');
+        expect(gpu.dispatches.some((d) => d.entryPoint === 'cs_tree_forces')).toBe(false);
         small.destroy();
 
         const large = new GPUForceLayout(fakeDevice(), randomGraph(20000, 20000), { stepsPerFrame: 1 });
         await large.step(1);
-        expect(gpu.entryPoints).toContain('cs_grid_forces');
+        expect(gpu.dispatches.some((d) => d.entryPoint === 'cs_tree_forces')).toBe(true);
         large.destroy();
+    });
+
+    it('builds the tree bottom-up, level by level', async () => {
+        // 20k nodes: 256 leaves per side (2^8): levels 7 .. 1 above them
+        const layout = new GPUForceLayout(fakeDevice(), randomGraph(20000, 100), { stepsPerFrame: 1 });
+        await layout.step(1);
+        const reduce = gpu.dispatches.filter((d) => d.entryPoint === 'cs_tree_reduce');
+        expect(reduce.map((d) => d.x)).toEqual([7, 6, 5, 4, 3, 2, 1].map((l) => Math.ceil(4 ** l / 64)));
+        expect(gpu.errors).toEqual([]);
+        layout.destroy();
+    });
+
+    it("'grid' keeps the uniform grid", async () => {
+        const layout = new GPUForceLayout(fakeDevice(), randomGraph(20000, 100), { stepsPerFrame: 1, approximateRepulsion: 'grid' });
+        await layout.step(1);
+        expect(gpu.dispatches.some((d) => d.entryPoint === 'cs_grid_forces')).toBe(true);
+        expect(gpu.dispatches.some((d) => d.entryPoint === 'cs_tree_forces')).toBe(false);
+        layout.destroy();
     });
 
     it('steps and grows without out-of-range writes', async () => {
