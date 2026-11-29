@@ -112,6 +112,33 @@ describe('GraphGPU: layout lifecycle', () => {
         g.stopLayout();
     });
 
+    it("runs big graphs in a worker by default ('auto')", () => {
+        const spawned: string[] = [];
+        vi.stubGlobal('Worker', class {
+            constructor(url: URL | string) { spawned.push(String(url)); }
+            postMessage() {}
+            addEventListener() {}
+            terminate() {}
+        });
+
+        // 20 nodes: main thread
+        g.startLayout();
+        expect(spawned).toHaveLength(0);
+        g.stopLayout();
+
+        const c = document.createElement('canvas');
+        const big = new GraphGPU({ canvas: c });
+        big.putMany('n', Array.from({ length: 2000 }, () => ({})));
+        big.startLayout();
+        expect(spawned).toHaveLength(1);
+        big.stopLayout();
+
+        // Explicitly off: main thread, whatever the size
+        big.startLayout({ useWorker: false });
+        expect(spawned).toHaveLength(1);
+        big.destroy();
+    });
+
     it('moves nodes while running', () => {
         const before = g.positions.slice(0, 40);
         g.startLayout();
@@ -308,7 +335,8 @@ describe('GraphGPU: layout events', () => {
 
     it('emits start, ticks and stop', () => {
         const { log, ticks } = record();
-        g.startLayout({ minVelocity: 0 });
+        // No frame budget: always 3 ticks a frame, however slow the machine
+        g.startLayout({ minVelocity: 0, frameBudget: Infinity });
         flushFrames(3);
         g.stopLayout();
         expect(log).toEqual(['start', 'tick', 'tick', 'tick', 'stop']);

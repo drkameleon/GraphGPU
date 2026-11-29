@@ -22,6 +22,13 @@ import { ForceLayout } from './ForceLayout';
 import type { ForceWorkerFrame, ForceWorkerRequest } from './ForceWorker';
 import './ForceWorker';
 
+/**
+ * `useWorker: 'auto'`: graphs with at least this many nodes run the
+ * layout in a worker. Around here a main-thread tick starts eating
+ * a good part of a frame (~10-20 ms).
+ */
+export const AUTO_WORKER_NODES = 2000;
+
 /** The bits of a Worker we use (so tests can fake one) */
 export interface WorkerLike {
     postMessage(msg: ForceWorkerRequest, transfer?: Transferable[]): void;

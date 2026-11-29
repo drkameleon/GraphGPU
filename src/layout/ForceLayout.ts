@@ -36,6 +36,7 @@ export interface ForceLayoutConfig {
     minVelocity: number;           // stabilization threshold (vis.js: 0.75)
     // ── Limits ──
     maxIterations: number;
+    frameBudget: number;           // ms per animation frame (see advance())
 }
 
 const DEFAULTS: ForceLayoutConfig = {
@@ -50,6 +51,7 @@ const DEFAULTS: ForceLayoutConfig = {
     maxVelocity: 0.06,             // prevent sudden jumps
     minVelocity: 0.0005,           // stabilization threshold
     maxIterations: 1000,
+    frameBudget: 8,                // ms per frame (see TICKS_PER_FRAME)
 };
 
 /**
@@ -59,8 +61,17 @@ const DEFAULTS: ForceLayoutConfig = {
  */
 const STABLE_TICKS = 10;
 
-/** Simulation ticks per animation frame (faster convergence) */
+/**
+ * Max simulation ticks per animation frame (faster convergence).
+ * Within the frame budget though: no further tick starts once it
+ * would go past it, so a big graph runs 1 tick a frame instead of
+ * blocking for several. At least one tick always runs.
+ */
 const TICKS_PER_FRAME = 3;
+
+const now: () => number = typeof performance !== 'undefined'
+    ? () => performance.now()
+    : () => Date.now();
 
 /**
  * The parts of a Graph the layout reads and writes. A plain object
@@ -111,6 +122,7 @@ export class ForceLayout {
             maxVelocity: opts?.maxVelocity ?? DEFAULTS.maxVelocity,
             minVelocity: opts?.minVelocity ?? DEFAULTS.minVelocity,
             maxIterations: opts?.maxIterations ?? DEFAULTS.maxIterations,
+            frameBudget: opts?.frameBudget ?? DEFAULTS.frameBudget,
         };
 
         const n = graph.nodeSlots;
@@ -184,17 +196,25 @@ export class ForceLayout {
     }
 
     /**
-     * Run one animation frame's worth of ticks. `finished` once the
+     * Run one animation frame's worth of ticks: up to TICKS_PER_FRAME,
+     * within the frame budget (at least one). `finished` once the
      * layout has settled or used up its iterations (callers ignore
      * it in animated mode).
      */
     advance(): { energy: number; finished: boolean } {
         let energy = 0;
         let settled = false;
-        for (let i = 0; i < TICKS_PER_FRAME; i++) {
+        const budget = this.config.frameBudget;
+        const start = now();
+        for (let i = 1; i <= TICKS_PER_FRAME; i++) {
             energy = this.tick();
             this.iteration++;
             settled = this.settled(energy);
+            if (i === TICKS_PER_FRAME) break;
+            // Stop if another tick (as long as the average so far)
+            // wouldn't fit in the budget
+            const elapsed = now() - start;
+            if (elapsed + elapsed / i > budget) break;
         }
         return { energy, finished: settled || this.iteration >= this.config.maxIterations };
     }
