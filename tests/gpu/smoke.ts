@@ -142,6 +142,15 @@ await device.queue.onSubmittedWorkDone();
 const initErr = await device.popErrorScope();
 check('first frame has no validation errors', initErr === null, initErr?.message);
 
+// Frame timing (where the GPU supports timestamp queries)
+if (device.features.has('timestamp-query')) {
+    await new Promise((r) => setTimeout(r, 50));
+    const timed = renderer.renderFrame(24);
+    check('render stats have the GPU time', (timed.gpuTime ?? 0) > 0, `${timed.gpuTime?.toFixed(3)} ms`);
+} else {
+    console.log('  (no timestamp-query on this adapter: gpuTime not checked)');
+}
+
 // Edge midpoint is on the edge; node centers are the nodes
 const mid = await sample(0, 0);
 check('edge is drawn between its nodes', mid[1] > 150 && mid[0] < 30, fmt(mid));

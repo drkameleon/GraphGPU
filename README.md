@@ -218,7 +218,7 @@ Pointer-driven events carry where the pointer is: `x`, `y` (CSS px from the canv
 g.on('node:hover', (e) => showTooltip(e.target, e.x, e.y));
 ```
 
-`layout:start` · `layout:tick` (`{ iteration, energy }`) · `layout:stop` · `render:frame` (render stats: `fps`, `frameTime`, `nodeCount`, `edgeCount`, ...)
+`layout:start` · `layout:tick` (`{ iteration, energy }`) · `layout:stop` · `render:frame` (render stats: `fps`, `frameTime` (CPU ms), `nodeCount`, `edgeCount`, `visibleNodes` / `visibleEdges` (in view, counted on first read), `gpuTime` (ms, where the GPU supports timestamp queries))
 
 ```typescript
 `error` (`{ kind, message }`): GPU validation errors, failed allocations (saying what for), a lost device that couldn't be recovered (`kind: 'device-lost'`), and graphs too big for the device (`kind: 'limit'`). Each distinct error is reported once per device.

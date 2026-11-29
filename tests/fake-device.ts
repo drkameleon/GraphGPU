@@ -37,6 +37,10 @@ export const gpu = {
     requestedLimits: undefined as Record<string, number> | undefined,
     /** Limits forced onto new devices (e.g. smaller than the defaults, to hit them) */
     deviceLimits: {} as Record<string, number>,
+    /** Features the fake adapter offers (e.g. 'timestamp-query') */
+    adapterFeatures: [] as string[],
+    /** What the fake GPU's timestamp queries report for a render pass, ns */
+    passNanoseconds: 2_500_000,
     /** Canvas context configurations */
     configs: [] as GPUCanvasConfiguration[],
     /** Clear color of the last render pass */
@@ -109,7 +113,7 @@ interface FakeCommands {
     copies: (() => void)[];
 }
 
-export function fakeDevice(limits?: Record<string, number>): GPUDevice {
+export function fakeDevice(limits?: Record<string, number>, features: Iterable<string> = []): GPUDevice {
     let positions: FakeBuffer | null = null;
     let lose: (reason: string) => void = () => {};
     const lost = new Promise<GPUDeviceLostInfo>((resolve) => {
@@ -169,6 +173,9 @@ export function fakeDevice(limits?: Record<string, number>): GPUDevice {
                         end() {},
                     };
                 },
+                resolveQuerySet(_set: unknown, _first: number, _count: number, dst: FakeBuffer, offset: number) {
+                    cmd.copies.push(() => new BigUint64Array(dst.data, offset, 2).set([1_000_000n, 1_000_000n + BigInt(gpu.passNanoseconds)]));
+                },
                 copyBufferToBuffer(src: FakeBuffer, so: number, dst: FakeBuffer, d: number, size: number) {
                     if (so + size > src.size || d + size > dst.size) {
                         gpu.errors.push(`copy of ${size} bytes out of range`);
@@ -209,6 +216,8 @@ export function fakeDevice(limits?: Record<string, number>): GPUDevice {
         lost,
         lose,
         limits: limits ?? {},
+        features: new Set(features),
+        createQuerySet: () => ({ destroy() {} }),
         destroy() { lose('destroyed'); },
     };
     return device as unknown as GPUDevice;
@@ -218,7 +227,7 @@ export function fakeDevice(limits?: Record<string, number>): GPUDevice {
 export const WEBGPU_GLOBALS: Record<string, Record<string, number>> = {
     GPUBufferUsage: {
         MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8,
-        INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128,
+        INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, QUERY_RESOLVE: 512,
     },
     GPUShaderStage: { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 },
     GPUMapMode: { READ: 1, WRITE: 2 },
@@ -230,9 +239,10 @@ export function fakeNavigatorGPU() {
     return {
         requestAdapter: async () => gpu.noAdapter ? null : ({
             limits: gpu.adapterLimits,
+            features: new Set(gpu.adapterFeatures),
             requestDevice: async (desc?: GPUDeviceDescriptor) => {
                 gpu.requestedLimits = desc?.requiredLimits as Record<string, number> | undefined;
-                const device = fakeDevice({ ...gpu.requestedLimits, ...gpu.deviceLimits });
+                const device = fakeDevice({ ...gpu.requestedLimits, ...gpu.deviceLimits }, desc?.requiredFeatures as string[] | undefined);
                 gpu.devices.push(device);
                 return device;
             },
@@ -266,5 +276,7 @@ export function resetGPU(): void {
     gpu.requestedLimits = undefined;
     gpu.deviceLimits = {};
     gpu.configs = [];
+    gpu.adapterFeatures = [];
+    gpu.passNanoseconds = 2_500_000;
     gpu.clearValue = null;
 }
