@@ -9,11 +9,16 @@
 // ============================================================
 
 import type { PositionTarget } from '../layout/GPUForceLayout';
-import { NODE_SHADER, EDGE_SHADER, CULL_SHADER } from '../shaders';
+import { NODE_SHADER, EDGE_SHADER, CULL_SHADER, QUERY_SHADER } from '../shaders';
 import { CURVE_SEGMENTS } from './EdgeCurves';
 import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits';
 import type { AtlasLevel } from './IconAtlas';
 import { BaseRenderer, NODE_UNIFORM_SIZE, EDGE_UNIFORM_SIZE, EDGE_WORDS, EDGE_BYTES } from './BaseRenderer';
+
+/** Picking: the target's size (px), hit circles × this, lines + this many px each side (as the CPU picking) */
+const PICK_SIZE = 8;
+const PICK_NODE_SCALE = 1.2;
+const PICK_SLACK = 3;
 
 /** Culling ('auto'): from this many nodes + edges */
 const CULL_MIN = 20_000;
@@ -58,6 +63,26 @@ export class Renderer extends BaseRenderer implements PositionTarget {
 
     private gpuCurves: GPUBuffer | null = null;      // the curve list (see BaseRenderer)
     private curveBindGroup!: GPUBindGroup;
+
+    // Queries
+    private boundsPipeline!: GPUComputePipeline;
+    private boxPipeline!: GPUComputePipeline;
+    private queryBindGroupLayout!: GPUBindGroupLayout;
+    private queryBindGroup!: GPUBindGroup;
+    private queryParams: GPUBuffer | null = null;
+    private queryOut: GPUBuffer | null = null;
+
+    // Picking
+    private nodePickPipeline!: GPURenderPipeline;
+    private edgePickPipeline!: GPURenderPipeline;
+    private curvePickPipeline!: GPURenderPipeline;
+    private nodePickBindGroup!: GPUBindGroup;
+    private edgePickBindGroup!: GPUBindGroup;
+    private curvePickBindGroup!: GPUBindGroup;
+    private pickNodeUniforms: GPUBuffer | null = null;
+    private pickEdgeUniforms: GPUBuffer | null = null;
+    private pickTarget: GPUTexture | null = null;
+    private pickRead: GPUBuffer | null = null;
 
     // Culling: visible lists, their draw arguments, the passes
     private visibleNodeList: GPUBuffer | null = null;
@@ -352,10 +377,17 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         });
         const nodeBindGroupLayout = this.nodeBindGroupLayout;
 
+        const nodeLayout = this.device.createPipelineLayout({ bindGroupLayouts: [nodeBindGroupLayout] });
+        // Picking: the same vertices, ids out (no blending, no MSAA)
+        this.nodePickPipeline = this.device.createRenderPipeline({
+            layout: nodeLayout,
+            vertex: { module: nodeModule, entryPoint: 'vs_node', buffers: [] },
+            fragment: { module: nodeModule, entryPoint: 'fs_node_pick', targets: [{ format: 'r32uint' }] },
+            primitive: { topology: 'triangle-list' },
+        });
+
         this.nodePipeline = this.device.createRenderPipeline({
-            layout: this.device.createPipelineLayout({
-                bindGroupLayouts: [nodeBindGroupLayout],
-            }),
+            layout: nodeLayout,
             vertex: {
                 module: nodeModule,
                 entryPoint: 'vs_node',
@@ -421,6 +453,14 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         });
         this.edgePipeline = edgePipeline('vs_edge');
         this.curvePipeline = edgePipeline('vs_curve');
+        const edgePickPipeline = (entryPoint: string) => this.device.createRenderPipeline({
+            layout: edgeLayout,
+            vertex: { module: edgeModule, entryPoint, buffers: [] },
+            fragment: { module: edgeModule, entryPoint: 'fs_edge_pick', targets: [{ format: 'r32uint' }] },
+            primitive: { topology: 'triangle-list' },
+        });
+        this.edgePickPipeline = edgePickPipeline('vs_edge');
+        this.curvePickPipeline = edgePickPipeline('vs_curve');
 
         // --- Uniform buffers ---
         this.nodeUniformBuffer = this.device.createBuffer({
@@ -474,6 +514,31 @@ export class Renderer extends BaseRenderer implements PositionTarget {
             size: INDIRECT_STRIDE * 3,
             usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
         });
+        // --- Picking ---
+        this.pickNodeUniforms = this.device.createBuffer({ size: NODE_UNIFORM_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        this.pickEdgeUniforms = this.device.createBuffer({ size: EDGE_UNIFORM_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        this.pickTarget = this.device.createTexture({
+            size: [PICK_SIZE, PICK_SIZE], format: 'r32uint',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+        });
+        this.pickRead = this.device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+
+        // --- Queries (bounds, box selection) ---
+        const queryModule = this.device.createShaderModule({ code: QUERY_SHADER });
+        this.queryBindGroupLayout = this.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+                { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+                { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+                { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+                { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+            ],
+        });
+        const queryLayout = this.device.createPipelineLayout({ bindGroupLayouts: [this.queryBindGroupLayout] });
+        this.boundsPipeline = this.device.createComputePipeline({ layout: queryLayout, compute: { module: queryModule, entryPoint: 'cs_bounds' } });
+        this.boxPipeline = this.device.createComputePipeline({ layout: queryLayout, compute: { module: queryModule, entryPoint: 'cs_in_box' } });
+        this.queryParams = this.device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+
         // Stand-ins until there are curves
         this.gpuCurves ??= this.storage(EDGE_BYTES, 'the curve list');
         this.visibleCurveList ??= this.storage(4, 'the visible curve list');
@@ -501,10 +566,10 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     private createBindGroups(): void {
         this.bindGroupsDirty = false;
         const buffer = (b: GPUBuffer) => ({ buffer: b });
-        this.nodeBindGroup = this.device.createBindGroup({
+        const nodes = (uniforms: GPUBuffer) => this.device.createBindGroup({
             layout: this.nodeBindGroupLayout,
             entries: [
-                { binding: 0, resource: buffer(this.nodeUniformBuffer) },
+                { binding: 0, resource: buffer(uniforms) },
                 { binding: 1, resource: this.atlasTexture!.createView() },
                 { binding: 2, resource: this.atlasSampler! },
                 { binding: 3, resource: buffer(this.gpuPositions) },
@@ -515,10 +580,12 @@ export class Renderer extends BaseRenderer implements PositionTarget {
                 { binding: 8, resource: buffer(this.visibleNodeList!) },
             ],
         });
-        const edges = (instances: GPUBuffer, visible: GPUBuffer) => this.device.createBindGroup({
+        this.nodeBindGroup = nodes(this.nodeUniformBuffer);
+        this.nodePickBindGroup = nodes(this.pickNodeUniforms!);
+        const edges = (instances: GPUBuffer, visible: GPUBuffer, uniforms: GPUBuffer = this.edgeUniformBuffer) => this.device.createBindGroup({
             layout: this.edgeBindGroupLayout,
             entries: [
-                { binding: 0, resource: buffer(this.edgeUniformBuffer) },
+                { binding: 0, resource: buffer(uniforms) },
                 { binding: 1, resource: buffer(this.gpuPositions) },
                 { binding: 2, resource: buffer(this.gpuSizes) },
                 { binding: 3, resource: buffer(instances) },
@@ -527,6 +594,18 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         });
         this.edgeBindGroup = edges(this.gpuEdges, this.visibleEdgeList!);
         this.curveBindGroup = edges(this.gpuCurves!, this.visibleCurveList!);
+        this.edgePickBindGroup = edges(this.gpuEdges, this.visibleEdgeList!, this.pickEdgeUniforms!);
+        this.curvePickBindGroup = edges(this.gpuCurves!, this.visibleCurveList!, this.pickEdgeUniforms!);
+        this.queryBindGroup = this.device.createBindGroup({
+            layout: this.queryBindGroupLayout,
+            entries: [
+                { binding: 0, resource: buffer(this.queryParams!) },
+                { binding: 1, resource: buffer(this.gpuPositions) },
+                { binding: 2, resource: buffer(this.gpuSizes) },
+                { binding: 3, resource: buffer(this.gpuSelection) },
+                { binding: 4, resource: buffer(this.queryOut!) },
+            ],
+        });
         const cull = (k: number, items: GPUBuffer, visible: GPUBuffer) => this.device.createBindGroup({
             layout: this.cullBindGroupLayout,
             entries: [
@@ -584,6 +663,9 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         }, what);
         this.visibleNodeList?.destroy();
         this.visibleNodeList = this.storage(cap * 4, what);
+        // Query results: 4 bounds keys, a count, the ids found
+        this.queryOut?.destroy();
+        this.queryOut = this.storage((5 + cap) * 4, what);
         this.cullLists(0, cap, what);
         this.bindGroupsDirty = true;
 
@@ -748,6 +830,176 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     }
 
     // =========================================================
+    // Picking
+    // =========================================================
+    // What's drawn at a point, exactly as drawn: the same vertex
+    // shaders render ids (nodes over edges) into a tiny r32uint target
+    // around the point, with hit areas a bit bigger (nodes × 1.2, lines
+    // + 3 px each side, like the CPU picking), and the middle texel is
+    // read back. One pick at a time; the GPU's positions are the ones
+    // used (current even while the GPU layout runs).
+
+    private pickQueue: Promise<unknown> = Promise.resolve();
+
+    get canPick(): boolean {
+        return true;
+    }
+
+    /** What's at a point (canvas px): a node or edge slot, or null */
+    pick(x: number, y: number): Promise<{ type: 'node' | 'edge'; slot: number } | null> {
+        const run = this.pickQueue.then(() => this.pickNow(x, y));
+        this.pickQueue = run.catch(() => null);
+        return run;
+    }
+
+    private async pickNow(x: number, y: number): Promise<{ type: 'node' | 'edge'; slot: number } | null> {
+        if (!this.initialized || this.destroyed) return null;
+        // Bring the data up to date (positions, edges...)
+        if (this.isDirty()) this.renderFrame(performance.now());
+        if (this.bindGroupsDirty) this.createBindGroups();
+        const device = this.device;
+
+        // The camera, zoomed onto a PICK_SIZE square of pixels, its middle
+        // texel's center on the point
+        this.camera.update();
+        const W = this.canvas.width, H = this.canvas.height, S = PICK_SIZE;
+        const ox = x - S / 2 - 0.5, oy = y - S / 2 - 0.5;
+        const cx = (ox + S / 2) / W * 2 - 1, cy = 1 - (oy + S / 2) / H * 2;
+        const hx = S / W, hy = S / H;
+        const node = this.nodeUniforms.slice(), edge = this.edgeUniforms.slice();
+        const m = this.camera.matrix;
+        for (const u of [node, edge]) {
+            u.set(m, 0);
+            u[0] = m[0] / hx;
+            u[5] = m[5] / hy;
+            u[8] = (m[8] - cx) / hx;
+            u[9] = (m[9] - cy) / hy;
+            u[12] = S;
+            u[13] = S;
+        }
+        node[21] = 0;                       // every instance (not the culled view's lists)
+        node[22] = PICK_NODE_SCALE;
+        edge[22] = 0;
+        edge[23] = PICK_SLACK * this.pixelRatio;
+        device.queue.writeBuffer(this.pickNodeUniforms!, 0, node);
+        device.queue.writeBuffer(this.pickEdgeUniforms!, 0, edge);
+
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({
+            colorAttachments: [{
+                view: this.pickTarget!.createView(),
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                loadOp: 'clear', storeOp: 'store',
+            }],
+        });
+        const arrow = this.arrows ? 3 : 0;
+        if (this.visibleEdges > 0) {
+            pass.setPipeline(this.edgePickPipeline);
+            pass.setBindGroup(0, this.edgePickBindGroup);
+            pass.draw(6 + arrow, this.drawnEdges);
+            if (this.curveCount > 0) {
+                pass.setPipeline(this.curvePickPipeline);
+                pass.setBindGroup(0, this.curvePickBindGroup);
+                pass.draw(6 * CURVE_SEGMENTS + arrow, this.curveCount);
+            }
+        }
+        const nodeCount = Math.min(this.graph.nodeSlots, this.gpuNodeCapacity);
+        if (nodeCount > 0) {
+            pass.setPipeline(this.nodePickPipeline);
+            pass.setBindGroup(0, this.nodePickBindGroup);
+            pass.draw(6, nodeCount);
+        }
+        pass.end();
+        encoder.copyTextureToBuffer(
+            { texture: this.pickTarget!, origin: [S / 2, S / 2] },
+            { buffer: this.pickRead!, bytesPerRow: 256 },
+            [1, 1],
+        );
+        // The curve list as of now (entries can move later)
+        const curveSlots = this.curveSlots.slice(0, this.curveCount);
+        device.queue.submit([encoder.finish()]);
+
+        const read = this.pickRead!;
+        try {
+            await read.mapAsync(GPUMapMode.READ);
+        } catch {
+            return null; // device lost, destroyed
+        }
+        if (device !== this.device) return null;
+        const value = new Uint32Array(read.getMappedRange(0, 4).slice(0))[0];
+        read.unmap();
+        if (value === 0) return null;
+        if (value >>> 31) return { type: 'edge', slot: (value & 0x7FFFFFFF) - 1 };
+        if (value & (1 << 30)) {
+            const k = (value & 0x3FFFFFFF) - 1;
+            return k < curveSlots.length ? { type: 'edge', slot: curveSlots[k] } : null;
+        }
+        return { type: 'node', slot: value - 1 };
+    }
+
+    // =========================================================
+    // Queries (from the GPU's positions)
+    // =========================================================
+
+    /** Run a query pass and read back the first `words` words of its output */
+    private async query(pipeline: GPUComputePipeline, init: Uint32Array<ArrayBuffer>, box: number[], words: (count: number) => number): Promise<Uint32Array | null> {
+        const run = this.pickQueue.then(async () => {
+            if (!this.initialized || this.destroyed) return null;
+            if (this.isDirty()) this.renderFrame(performance.now());
+            if (this.bindGroupsDirty) this.createBindGroups();
+            const device = this.device;
+            const n = Math.min(this.graph.nodeSlots, this.gpuNodeCapacity);
+            const params = new ArrayBuffer(32);
+            new Float32Array(params, 0, 4).set(box);
+            new Uint32Array(params, 16, 1)[0] = n;
+            new Float32Array(params, 20, 1)[0] = this.nodeScale * 0.01;
+            device.queue.writeBuffer(this.queryParams!, 0, params);
+            device.queue.writeBuffer(this.queryOut!, 0, init);
+            const encoder = device.createCommandEncoder();
+            const pass = encoder.beginComputePass();
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0, this.queryBindGroup);
+            pass.dispatchWorkgroups(Math.max(1, Math.ceil(n / 64)));
+            pass.end();
+            const size = Math.min(words(n), 5 + n) * 4;
+            const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+            encoder.copyBufferToBuffer(this.queryOut!, 0, read, 0, size);
+            device.queue.submit([encoder.finish()]);
+            try {
+                await read.mapAsync(GPUMapMode.READ);
+            } catch {
+                return null;
+            }
+            const out = new Uint32Array(read.getMappedRange().slice(0));
+            read.unmap();
+            read.destroy();
+            return device === this.device ? out : null;
+        });
+        this.pickQueue = run.catch(() => null);
+        return run;
+    }
+
+    /** Bounds of the visible nodes with their radius (world), from the GPU's positions; null if none */
+    async nodeBounds(): Promise<[number, number, number, number] | null> {
+        const init = new Uint32Array([0xFFFFFFFF, 0xFFFFFFFF, 0, 0, 0]);
+        const out = await this.query(this.boundsPipeline, init, [0, 0, 0, 0], () => 4);
+        if (!out || out[0] === 0xFFFFFFFF) return null;
+        const [minX, minY, maxX, maxY] = [...out.subarray(0, 4)].map(unkey);
+        return [minX, minY, maxX, maxY];
+    }
+
+    /** Visible nodes whose centers are in a box (world), from the GPU's positions, in id order */
+    async nodesInBox(minX: number, minY: number, maxX: number, maxY: number): Promise<number[]> {
+        const out = await this.query(this.boxPipeline, new Uint32Array(5), [minX, minY, maxX, maxY], (n) => 5 + n);
+        if (!out) return [];
+        return [...out.subarray(5, 5 + out[4])].sort((a, b) => a - b);
+    }
+
+    get canQuery(): boolean {
+        return true;
+    }
+
+    // =========================================================
     // Culling
     // =========================================================
 
@@ -842,6 +1094,12 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.visibleEdgeList?.destroy();
         this.visibleCurveList?.destroy();
         this.indirect?.destroy();
+        this.pickTarget?.destroy();
+        this.queryOut?.destroy();
+        this.queryParams?.destroy();
+        this.pickRead?.destroy();
+        this.pickNodeUniforms?.destroy();
+        this.pickEdgeUniforms?.destroy();
         for (const b of this.cullParams) b.destroy();
         for (const b of [...this.cullMarks, ...this.cullGroups]) b?.destroy();
         this.nodeUniformBuffer?.destroy();
@@ -852,6 +1110,12 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.timing?.read.destroy();
         this.device?.destroy();
     }
+}
+
+/** A float back from its order-preserving u32 key (see QUERY_SHADER) */
+function unkey(k: number): number {
+    const bits = k & 0x80000000 ? (k & 0x7FFFFFFF) >>> 0 : (~k) >>> 0;
+    return new Float32Array(new Uint32Array([bits]).buffer)[0];
 }
 
 /**
