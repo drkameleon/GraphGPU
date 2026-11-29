@@ -117,7 +117,9 @@ export class NodeGrid {
         const cx = Math.floor((x - this.minX) / this.cell);
         const cy = Math.floor((y - this.minY) / this.cell);
         // Cells are at least a diameter wide; a bigger minimum radius reaches further
-        const reach = Math.max(1, Math.ceil(minRadius / this.cell));
+        const reach = minRadius > this.cell ? Math.ceil(minRadius / this.cell) : 1;
+        const limited = minRadius > 0 || maxRadius !== Infinity;
+        const radiusScale = this.radiusScale;
 
         let best: NodeId | null = null;
         let bestDist = Infinity;
@@ -130,8 +132,9 @@ export class NodeGrid {
                     const dx = x - pos[id * 2];
                     const dy = y - pos[id * 2 + 1];
                     const dist = Math.sqrt(dx * dx + dy * dy);
-                    const r = sizes[id] * this.radiusScale;
-                    if (dist >= Math.min(maxRadius, Math.max(minRadius, r))) continue;
+                    let r = sizes[id] * radiusScale;
+                    if (limited) r = r < minRadius ? minRadius : r > maxRadius ? maxRadius : r;
+                    if (dist >= r) continue;
                     if (dist < bestDist || (dist === bestDist && best !== null && id < best)) {
                         bestDist = dist;
                         best = id;
