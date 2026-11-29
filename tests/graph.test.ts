@@ -931,3 +931,33 @@ describe('Graph: edge styles', () => {
         expect(g.edgeStyleWord(plain)).toBe(0);
     });
 });
+
+describe('Graph: node styles', () => {
+    it('sets, reads back and resets shape, border and icon / image', () => {
+        const g = new Graph();
+        const a = g.addNode({ tag: 'n', shape: 'hexagon', borderWidth: 2.5, borderColor: '#ff0000', icon: '★' });
+        expect(g.getNodeStyle(a)).toEqual({ shape: 'hexagon', borderWidth: 2.5, borderColor: [1, 0, 0, 1], icon: '★' });
+        expect(g.getNode(a)).toMatchObject({ shape: 'hexagon', icon: '★' });
+        const v = g.nodeStyleVersion;
+        g.setNodeStyle(a, { shape: null, icon: null, image: 'avatar.png' });
+        expect(g.nodeStyleVersion).toBeGreaterThan(v);
+        expect(g.getNodeStyle(a)).toEqual({ borderWidth: 2.5, borderColor: [1, 0, 0, 1], image: 'avatar.png' });
+    });
+
+    it('costs nothing until used, and starts plain in a reused slot', () => {
+        const g = new Graph();
+        const a = g.addNode({ tag: 'n' });
+        expect(g.hasNodeStyles).toBe(false);
+        expect(g.getNodeStyle(a)).toEqual({});
+        const b = g.addNode({ tag: 'n', shape: 'square', icon: 'x' });
+        g.removeNode(b);
+        const c = g.addNode({ tag: 'n' });
+        expect(c).toBe(b);
+        expect(g.getNodeStyle(c)).toEqual({});
+        // Growth keeps them (and new slots plain)
+        for (let i = 0; i < 5000; i++) g.addNode({ tag: 'n' });
+        g.setNodeStyle(a, { shape: 'diamond' });
+        expect(g.getNodeStyle(a)).toEqual({ shape: 'diamond' });
+        expect(g.getNodeStyle(4000)).toEqual({});
+    });
+});

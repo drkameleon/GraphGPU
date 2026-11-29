@@ -12,6 +12,7 @@
 
 import { BaseRenderer, EDGE_WORDS, EDGE_BYTES } from './BaseRenderer';
 import { CURVE_SEGMENTS } from './EdgeCurves';
+import type { AtlasLevel } from './IconAtlas';
 import {
     TEXTURE_WIDTH,
     GL_NODE_VS, GL_NODE_FS, GL_EDGE_VS, GL_CURVE_VS, GL_EDGE_FS,
@@ -25,8 +26,9 @@ interface Program {
     uniforms: Record<string, WebGLUniformLocation | null>;
 }
 
-const NODE_UNIFORMS = ['u_col0', 'u_col1', 'u_col2', 'u_viewport', 'u_nodeScale', 'u_dim', 'u_minNodePx', 'u_maxNodePx', 'u_positions', 'u_sizes'];
-const EDGE_UNIFORMS = [...NODE_UNIFORMS, 'u_edgeOpacity', 'u_edgeWidth', 'u_arrows', 'u_pixelRatio'];
+const COMMON_UNIFORMS = ['u_col0', 'u_col1', 'u_col2', 'u_viewport', 'u_nodeScale', 'u_dim', 'u_minNodePx', 'u_maxNodePx', 'u_positions', 'u_sizes', 'u_pixelRatio'];
+const NODE_UNIFORMS = [...COMMON_UNIFORMS, 'u_atlas', 'u_atlasRows'];
+const EDGE_UNIFORMS = [...COMMON_UNIFORMS, 'u_edgeOpacity', 'u_edgeWidth', 'u_arrows'];
 
 export class GLRenderer extends BaseRenderer {
     private gl: WebGL2RenderingContext | null = null;
@@ -41,6 +43,9 @@ export class GLRenderer extends BaseRenderer {
     private sizesTexture: WebGLTexture | null = null;
     private colorsBuffer: WebGLBuffer | null = null;
     private flagsBuffer: WebGLBuffer | null = null;
+    private stylesBuffer: WebGLBuffer | null = null;
+    /** Node icons and images (1×1 until there are some) */
+    private atlasTexture: WebGLTexture | null = null;
     /** Texture rows (TEXTURE_WIDTH nodes each) */
     private textureRows = 0;
     /** Positions / sizes padded to whole texture rows, for uploads */
@@ -114,6 +119,10 @@ export class GLRenderer extends BaseRenderer {
         this.nodeVAO = gl.createVertexArray();
         this.edgeVAO = gl.createVertexArray();
         this.curveVAO = gl.createVertexArray();
+        this.atlasTexture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+        this.atlasVersion = -1; // (re)upload it, if there are icons
 
         this.resizeCanvas(true);
         this.allocateBuffers();
@@ -152,7 +161,8 @@ export class GLRenderer extends BaseRenderer {
         if (!gl) return;
         gl.deleteTexture(this.positionsTexture);
         gl.deleteTexture(this.sizesTexture);
-        for (const b of [this.colorsBuffer, this.flagsBuffer, this.edgesBuffer, this.curvesBuffer]) gl.deleteBuffer(b);
+        gl.deleteTexture(this.atlasTexture);
+        for (const b of [this.colorsBuffer, this.flagsBuffer, this.stylesBuffer, this.edgesBuffer, this.curvesBuffer]) gl.deleteBuffer(b);
         for (const v of [this.nodeVAO, this.edgeVAO, this.curveVAO]) gl.deleteVertexArray(v);
         for (const p of [this.nodeProgram, this.edgeProgram, this.curveProgram]) if (p) gl.deleteProgram(p.program);
         this.gl = null;
@@ -202,8 +212,10 @@ export class GLRenderer extends BaseRenderer {
 
         gl.deleteBuffer(this.colorsBuffer);
         gl.deleteBuffer(this.flagsBuffer);
+        gl.deleteBuffer(this.stylesBuffer);
         this.colorsBuffer = this.buffer(cap * 16);
         this.flagsBuffer = this.buffer(cap * 4);
+        this.stylesBuffer = this.buffer(cap * 8);
 
         // Instanced attributes: color (vec4f), flags (u32)
         gl.bindVertexArray(this.nodeVAO);
@@ -215,6 +227,10 @@ export class GLRenderer extends BaseRenderer {
         gl.enableVertexAttribArray(1);
         gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 4, 0);
         gl.vertexAttribDivisor(1, 1);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.stylesBuffer);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribIPointer(2, 2, gl.UNSIGNED_INT, 8, 0);
+        gl.vertexAttribDivisor(2, 1);
         gl.bindVertexArray(null);
     }
 
@@ -313,6 +329,23 @@ export class GLRenderer extends BaseRenderer {
         this.write(this.flagsBuffer, from * 4, this.nodeFlags, from, to - from);
     }
 
+    protected writeStyles(n: number): void {
+        this.write(this.stylesBuffer, 0, this.nodeStyleData, 0, n * 2);
+    }
+
+    protected writeAtlas(levels: AtlasLevel[]): void {
+        const gl = this.gl!;
+        gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
+        levels.forEach((level, i) => {
+            gl.texImage2D(gl.TEXTURE_2D, i, gl.RGBA8, level.width, level.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, level.data);
+        });
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, levels.length - 1);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+
     protected writeEdges(first: number, count: number): void {
         this.write(this.edgesBuffer, first * EDGE_BYTES, this.edgeData, first * EDGE_WORDS, count * EDGE_WORDS);
     }
@@ -352,11 +385,16 @@ export class GLRenderer extends BaseRenderer {
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, this.sizesTexture);
         gl.uniform1i(u.u_sizes, 1);
-        if (p !== this.nodeProgram) {
+        gl.uniform1f(u.u_pixelRatio, this.pixelRatio);
+        if (p === this.nodeProgram) {
+            gl.activeTexture(gl.TEXTURE2);
+            gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
+            gl.uniform1i(u.u_atlas, 2);
+            gl.uniform1f(u.u_atlasRows, this.nodeUniforms[19]);
+        } else {
             gl.uniform1f(u.u_edgeOpacity, uniforms[14]);
             gl.uniform1f(u.u_edgeWidth, uniforms[16]);
             gl.uniform1f(u.u_arrows, uniforms[17]);
-            gl.uniform1f(u.u_pixelRatio, uniforms[19]);
         }
     }
 

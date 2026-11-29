@@ -4,11 +4,51 @@
 
 import { MIN_MASS, OVERLAP_STIFFNESS } from '../layout/options';
 import { CURVES_WGSL } from '../core/EdgeCurves';
+import { ATLAS_COLUMNS } from '../core/IconAtlas';
+
+/** How much of a node a glyph icon fills (its radius, as a fraction of the node's) */
+export const ICON_SCALE = 0.62;
 
 /** Opacity of what isn't highlighted, while something is (× its own) */
 export const DIM_OPACITY = 0.15;
 
-/** Node vertex + fragment shader (instanced quads with SDF circles + selection/hover halo) */
+/** Node flags, shapes, borders and the icon atlas layout: shared by the node shader's parts */
+const NODE_COMMON_WGSL = /* wgsl */ `
+// Per-node flags (see BaseRenderer)
+const NODE_SELECTED: u32 = 1u;
+const NODE_HIDDEN: u32 = 2u;
+const NODE_HOVERED: u32 = 4u;
+const NODE_HIGHLIGHTED: u32 = 8u;
+
+const DIM_OPACITY: f32 = ${DIM_OPACITY};
+
+// Icon atlas: ATLAS_COLUMNS cells per row; glyphs fill ICON_SCALE of the node
+const ATLAS_COLUMNS: f32 = ${ATLAS_COLUMNS}.0;
+const ICON_SCALE: f32 = ${ICON_SCALE};
+
+/**
+ * How far out a point is, for each shape: its outline at 1 (circle,
+ * square, diamond, triangle, hexagon), all within the node's quad
+ */
+fn shapeDistance(p: vec2f, shape: u32) -> f32 {
+  let a = abs(p);
+  switch (shape) {
+    case 1u: { return max(a.x, a.y) / 0.86; }                                       // square
+    case 2u: { return a.x + a.y; }                                                  // diamond
+    case 3u: { return max(max(p.x * 0.866 + p.y * 0.5, -p.x * 0.866 + p.y * 0.5), -p.y) / 0.5; } // triangle
+    case 4u: { return max(a.x * 0.866 + a.y * 0.5, a.y) / 0.866; }                  // hexagon
+    default: { return length(p); }                                                  // circle
+  }
+}
+
+/** Border width in device px (0: none / the default rim) */
+fn borderWidthPx(style: u32, pixelRatio: f32) -> f32 {
+  let field = (style >> 3u) & 0x1FFFu;
+  return select(0.0, f32(field - 1u) / 4.0 * pixelRatio, field > 0u);
+}
+`;
+
+/** Node vertex + fragment shader (instanced quads: shapes, borders, icons, selection/hover halo) */
 export const NODE_SHADER = /* wgsl */ `
 
 struct Camera {
@@ -25,24 +65,28 @@ struct FrameUniforms {
   dim: f32,          // 1: something is highlighted, dim the rest
   minNodePx: f32,    // on-screen radius limits, device px (0: none)
   maxNodePx: f32,
+  atlasRows: f32,    // icon atlas height, in cells
+  pixelRatio: f32,   // device px per CSS px (border widths are CSS px)
+  _pad0: f32,
+  _pad1: f32,
   _pad2: f32,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var atlasSampler: sampler;
 
-// Per-node flags (see Renderer)
-const NODE_SELECTED: u32 = 1u;
-const NODE_HIDDEN: u32 = 2u;
-const NODE_HOVERED: u32 = 4u;
-const NODE_HIGHLIGHTED: u32 = 8u;
-
-const DIM_OPACITY: f32 = ${DIM_OPACITY};
+${NODE_COMMON_WGSL}
 
 struct VSOut {
   @builtin(position) position: vec4f,
   @location(0) color: vec4f,
   @location(1) uv: vec2f,
-  @location(2) ring: f32,       // halo strength: selected, hovered (subtler), or none
+  @location(2) ring: f32,                            // halo strength: selected, hovered (subtler), or none
+  @location(3) @interpolate(flat) expand: f32,       // quad size / node size (1, or more with a halo)
+  @location(4) @interpolate(flat) style: u32,        // shape | border | icon (see Renderer)
+  @location(5) @interpolate(flat) borderColor: vec4f,
+  @location(6) @interpolate(flat) borderUv: f32,     // border width, in node radii
 };
 
 var<private> QUAD: array<vec2f, 6> = array<vec2f, 6>(
@@ -79,6 +123,7 @@ fn vs_node(
   @location(1) color: vec4f,
   @location(2) size: f32,
   @location(3) flags: u32,      // NODE_SELECTED | NODE_HIDDEN | NODE_HOVERED | NODE_HIGHLIGHTED
+  @location(4) style: vec2u,    // shape | border | icon, border color (rgba8)
 ) -> VSOut {
   var out: VSOut;
   if ((flags & NODE_HIDDEN) != 0u) {
@@ -87,6 +132,10 @@ fn vs_node(
     out.color = color;
     out.uv = vec2f(0.0);
     out.ring = 0.0;
+    out.expand = 1.0;
+    out.style = 0u;
+    out.borderColor = vec4f(0.0);
+    out.borderUv = 0.0;
     return out;
   }
   let selected = (flags & NODE_SELECTED) != 0u;
@@ -98,8 +147,8 @@ fn vs_node(
   let worldSize = nodeRadius(size);
 
   // Halo expansion when selected or hovered (thin outline)
-  let haloExpand = select(0.0, 0.15, selected || hovered);
-  let finalWorldSize = worldSize * (1.0 + haloExpand);
+  let expand = select(1.0, 1.15, selected || hovered);
+  let finalWorldSize = worldSize * expand;
 
   let projected = applyCamera(center);
   let ndcSize = vec2f(
@@ -116,38 +165,72 @@ fn vs_node(
   }
   out.uv = q;
   out.ring = select(select(0.0, 0.6, hovered), 0.95, selected);
+  out.expand = expand;
+  out.style = style.x;
+  out.borderColor = unpack4x8unorm(style.y);
+  // Border width (CSS px) in node radii
+  let radiusPx = worldSize * frame.camera.col1.y * frame.viewport.y * 0.5;
+  out.borderUv = borderWidthPx(style.x, frame.pixelRatio) / max(radiusPx, 1e-6);
   return out;
 }
 
 @fragment
 fn fs_node(in: VSOut) -> @location(0) vec4f {
-  let dist = length(in.uv);
-  if (dist > 1.0) { discard; }
+  // Node space: the body's outline at 1 (the halo, if any, beyond)
+  let p = in.uv * in.expand;
+  let d = shapeDistance(p, in.style & 7u);
 
-  let aa = fwidth(dist);
+  // Icon / image (sampled up front: before any discard, in uniform control flow)
+  let iconCell = (in.style >> 16u) & 0x3FFFu;
+  let isImage = (in.style & (1u << 30u)) != 0u;
+  let local = select(p / ICON_SCALE, p, isImage);
+  let cell = f32(max(iconCell, 1u) - 1u);
+  let atlasUv = vec2f(
+    (cell % ATLAS_COLUMNS + local.x * 0.5 + 0.5) / ATLAS_COLUMNS,
+    (floor(cell / ATLAS_COLUMNS) + 0.5 - local.y * 0.5) / frame.atlasRows,
+  );
+  let texel = textureSample(atlas, atlasSampler, atlasUv);
+
+  if (d > in.expand) { discard; }
+  let aa = fwidth(d);
   // A 2px ramp, but no more than half the radius: tiny nodes stay solid dots
-  let edge = smoothstep(1.0, 1.0 - min(aa * 2.0, 0.5), dist);
+  let edge = smoothstep(in.expand, in.expand - min(aa * 2.0, 0.5 * in.expand), d);
 
   // Flat fill - no glow, no 3D shading
   let baseColor = in.color.rgb;
   var finalColor = baseColor;
 
-  // Thin dark border at the edge
-  let borderStart = 0.85;
-  let borderMask = smoothstep(borderStart - aa, borderStart, dist);
-  finalColor = mix(finalColor, baseColor * 0.6, borderMask * 0.4);
+  // Icon or image, inside the body (premultiplied texels)
+  if (iconCell > 0u && d <= 1.0 && max(abs(local.x), abs(local.y)) <= 1.0) {
+    var ink = texel.rgb;
+    if ((in.style & (1u << 31u)) != 0u) {
+      // A single-color glyph: whichever of dark / light stands out
+      let lum = dot(baseColor, vec3f(0.2126, 0.7152, 0.0722));
+      ink = select(vec3f(1.0), vec3f(0.08), lum > 0.55) * texel.a;
+    }
+    finalColor = finalColor * (1.0 - texel.a) + ink;
+  }
+
+  // Border: its own (width & color), or a thin darker rim
+  let borderField = (in.style >> 3u) & 0x1FFFu;
+  if (borderField > 0u) {
+    let border = smoothstep(1.0 - in.borderUv - aa, 1.0 - in.borderUv, d) * step(d, 1.0 + aa);
+    let ownColor = in.borderColor.a > 0.0;
+    let borderColor = select(baseColor * 0.6, in.borderColor.rgb, ownColor);
+    let borderAlpha = select(1.0, in.borderColor.a, ownColor);
+    finalColor = mix(finalColor, borderColor, select(0.0, border * borderAlpha, in.borderUv > 0.0));
+  } else {
+    let borderMask = smoothstep(0.85 - aa, 0.85, d);
+    finalColor = mix(finalColor, baseColor * 0.6, borderMask * 0.4);
+  }
 
   // Selection / hover: ring outline using node's own color, shifted for contrast
   if (in.ring > 0.0) {
-    let innerR = 1.0 / (1.0 + 0.15);  // matches haloExpand
-    let ring = smoothstep(innerR - aa * 1.5, innerR, dist) * smoothstep(1.0, 1.0 - aa * 3.0, dist);
-    // Use node's own color: lighter version for dark nodes, darker for bright nodes
+    let ring = smoothstep(1.0 - aa * 1.5, 1.0, d) * smoothstep(in.expand, in.expand - aa * 3.0, d);
     let lum = dot(baseColor, vec3f(0.2126, 0.7152, 0.0722));
-    // Lighten: mix toward white but keep color identity
     let lighter = mix(baseColor, vec3f(1.0), 0.55);
-    // Darken: multiply down but keep saturation
     let darker = baseColor * 0.35;
-    var haloColor = select(lighter, darker, lum > 0.5);
+    let haloColor = select(lighter, darker, lum > 0.5);
     finalColor = mix(finalColor, haloColor, ring * in.ring);
   }
 

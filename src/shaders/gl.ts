@@ -9,7 +9,8 @@
 // ============================================================
 
 import { CURVES_GLSL } from '../core/EdgeCurves';
-import { DIM_OPACITY } from './index';
+import { DIM_OPACITY, ICON_SCALE } from './index';
+import { ATLAS_COLUMNS } from '../core/IconAtlas';
 
 /** Nodes per row of the position / size textures */
 export const TEXTURE_WIDTH = 2048;
@@ -66,26 +67,52 @@ const vec2 QUAD[6] = vec2[6](
 // Nodes
 // -----------------------------------------------------------
 
-export const GL_NODE_VS = COMMON + /* glsl */ `
+const NODE_COMMON = /* glsl */ `
+const float ATLAS_COLUMNS = ${ATLAS_COLUMNS}.0;
+const float ICON_SCALE = ${ICON_SCALE.toFixed(6)};
+
+/** How far out a point is, for each shape: its outline at 1, all within the node's quad */
+float shapeDistance(vec2 p, uint shape) {
+  vec2 a = abs(p);
+  if (shape == 1u) return max(a.x, a.y) / 0.86;                                         // square
+  if (shape == 2u) return a.x + a.y;                                                    // diamond
+  if (shape == 3u) return max(max(p.x * 0.866 + p.y * 0.5, -p.x * 0.866 + p.y * 0.5), -p.y) / 0.5; // triangle
+  if (shape == 4u) return max(a.x * 0.866 + a.y * 0.5, a.y) / 0.866;                    // hexagon
+  return length(p);                                                                     // circle
+}
+`;
+
+export const GL_NODE_VS = COMMON + NODE_COMMON + /* glsl */ `
 const uint NODE_SELECTED = 1u;
 const uint NODE_HIDDEN = 2u;
 const uint NODE_HOVERED = 4u;
 const uint NODE_HIGHLIGHTED = 8u;
 
+uniform float u_pixelRatio;   // device px per CSS px (border widths are CSS px)
+
 layout(location = 0) in vec4 a_color;
 layout(location = 1) in uint a_flags;
+layout(location = 2) in uvec2 a_style;  // shape | border | icon, border color (rgba8)
 
 out vec4 v_color;
 out vec2 v_uv;
 out float v_ring;
+flat out float v_expand;
+flat out uint v_style;
+flat out vec4 v_borderColor;
+flat out float v_borderUv;
 
 void main() {
   uint id = uint(gl_InstanceID);
+  v_style = a_style.x;
+  v_borderColor = vec4(a_style.y & 0xFFu, (a_style.y >> 8u) & 0xFFu, (a_style.y >> 16u) & 0xFFu, a_style.y >> 24u) / 255.0;
   if ((a_flags & NODE_HIDDEN) != 0u) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     v_color = a_color;
     v_uv = vec2(0.0);
     v_ring = 0.0;
+    v_expand = 1.0;
+    v_borderUv = 0.0;
     return;
   }
   bool selected = (a_flags & NODE_SELECTED) != 0u;
@@ -93,42 +120,90 @@ void main() {
   vec2 q = QUAD[gl_VertexID];
   float cameraZoom = length(u_col0.xy);
   float worldSize = nodeRadius(nodeSize(id));
-  float finalWorldSize = worldSize * ((selected || hovered) ? 1.15 : 1.0);
+  float expand = (selected || hovered) ? 1.15 : 1.0;
+  float finalWorldSize = worldSize * expand;
   vec2 ndcSize = vec2(finalWorldSize * cameraZoom, finalWorldSize * cameraZoom * (u_viewport.x / u_viewport.y));
   gl_Position = vec4(applyCamera(nodePosition(id)) + q * ndcSize, 0.0, 1.0);
   v_color = a_color;
   if (u_dim > 0.5 && (a_flags & NODE_HIGHLIGHTED) == 0u) v_color.a = a_color.a * DIM_OPACITY;
   v_uv = q;
   v_ring = selected ? 0.95 : (hovered ? 0.6 : 0.0);
+  v_expand = expand;
+  // Border width (CSS px) in node radii
+  uint field = (a_style.x >> 3u) & 0x1FFFu;
+  float borderPx = field > 0u ? float(field - 1u) / 4.0 * u_pixelRatio : 0.0;
+  float radiusPx = worldSize * u_col1.y * u_viewport.y * 0.5;
+  v_borderUv = borderPx / max(radiusPx, 1e-6);
 }
 `;
 
 export const GL_NODE_FS = /* glsl */ `#version 300 es
 precision highp float;
+precision highp int;
+` + NODE_COMMON + /* glsl */ `
+uniform sampler2D u_atlas;
+uniform float u_atlasRows;
 
 in vec4 v_color;
 in vec2 v_uv;
 in float v_ring;
+flat in float v_expand;
+flat in uint v_style;
+flat in vec4 v_borderColor;
+flat in float v_borderUv;
 out vec4 outColor;
 
 void main() {
-  float dist = length(v_uv);
-  if (dist > 1.0) discard;
-  float aa = fwidth(dist);
+  // Node space: the body's outline at 1 (the halo, if any, beyond)
+  vec2 p = v_uv * v_expand;
+  float d = shapeDistance(p, v_style & 7u);
+
+  // Icon / image, sampled before discarding (implicit derivatives)
+  uint iconCell = (v_style >> 16u) & 0x3FFFu;
+  bool isImage = (v_style & (1u << 30u)) != 0u;
+  vec2 local = isImage ? p : p / ICON_SCALE;
+  float cell = float(max(iconCell, 1u) - 1u);
+  vec2 atlasUv = vec2(
+    (mod(cell, ATLAS_COLUMNS) + local.x * 0.5 + 0.5) / ATLAS_COLUMNS,
+    (floor(cell / ATLAS_COLUMNS) + 0.5 - local.y * 0.5) / u_atlasRows
+  );
+  vec4 texel = texture(u_atlas, atlasUv);
+
+  if (d > v_expand) discard;
+  float aa = fwidth(d);
   // A 2px ramp, but no more than half the radius: tiny nodes stay solid dots
-  float edge = smoothstep(1.0, 1.0 - min(aa * 2.0, 0.5), dist);
+  float edge = smoothstep(v_expand, v_expand - min(aa * 2.0, 0.5 * v_expand), d);
 
   vec3 baseColor = v_color.rgb;
   vec3 finalColor = baseColor;
 
-  // Thin dark border at the edge
-  float borderMask = smoothstep(0.85 - aa, 0.85, dist);
-  finalColor = mix(finalColor, baseColor * 0.6, borderMask * 0.4);
+  // Icon or image, inside the body (premultiplied texels)
+  if (iconCell > 0u && d <= 1.0 && max(abs(local.x), abs(local.y)) <= 1.0) {
+    vec3 ink = texel.rgb;
+    if ((v_style & (1u << 31u)) != 0u) {
+      // A single-color glyph: whichever of dark / light stands out
+      float lum = dot(baseColor, vec3(0.2126, 0.7152, 0.0722));
+      ink = (lum > 0.55 ? vec3(0.08) : vec3(1.0)) * texel.a;
+    }
+    finalColor = finalColor * (1.0 - texel.a) + ink;
+  }
+
+  // Border: its own (width & color), or a thin darker rim
+  uint borderField = (v_style >> 3u) & 0x1FFFu;
+  if (borderField > 0u) {
+    float border = smoothstep(1.0 - v_borderUv - aa, 1.0 - v_borderUv, d) * step(d, 1.0 + aa);
+    bool ownColor = v_borderColor.a > 0.0;
+    vec3 borderColor = ownColor ? v_borderColor.rgb : baseColor * 0.6;
+    float borderAlpha = ownColor ? v_borderColor.a : 1.0;
+    if (v_borderUv > 0.0) finalColor = mix(finalColor, borderColor, border * borderAlpha);
+  } else {
+    float borderMask = smoothstep(0.85 - aa, 0.85, d);
+    finalColor = mix(finalColor, baseColor * 0.6, borderMask * 0.4);
+  }
 
   // Selection / hover ring, in the node's own color shifted for contrast
   if (v_ring > 0.0) {
-    float innerR = 1.0 / 1.15;
-    float ring = smoothstep(innerR - aa * 1.5, innerR, dist) * smoothstep(1.0, 1.0 - aa * 3.0, dist);
+    float ring = smoothstep(1.0 - aa * 1.5, 1.0, d) * smoothstep(v_expand, v_expand - aa * 3.0, d);
     float lum = dot(baseColor, vec3(0.2126, 0.7152, 0.0722));
     vec3 haloColor = lum > 0.5 ? baseColor * 0.35 : mix(baseColor, vec3(1.0), 0.55);
     finalColor = mix(finalColor, haloColor, ring * v_ring);

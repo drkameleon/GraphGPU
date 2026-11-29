@@ -1067,6 +1067,20 @@ describe('Renderer: edge styles', () => {
     });
 });
 
+describe('Renderer: node styles', () => {
+    it('packs shape and border into the node style words', async () => {
+        await flushFrames(1);
+        g.update(4, { shape: 'diamond', borderWidth: 2, borderColor: [0, 1, 0, 1] });
+        await flushFrames(1);
+        const data = (g as unknown as { renderer: { nodeStyleData: Uint32Array } }).renderer.nodeStyleData;
+        expect(data[4 * 2] & 7).toBe(2);                         // diamond
+        expect((data[4 * 2] >>> 3) & 0x1FFF).toBe(2 * 4 + 1);    // 2 px
+        expect(data[4 * 2 + 1]).toBe((0xFF << 8 | 0xFF << 24) >>> 0); // green, opaque
+        expect(data[3 * 2]).toBe(0);
+        expect(gpu.errors).toEqual([]);
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');

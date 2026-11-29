@@ -41,6 +41,8 @@ export const gpu = {
     adapterFeatures: [] as string[],
     /** What the fake GPU's timestamp queries report for a render pass, ns */
     passNanoseconds: 2_500_000,
+    /** queue.writeTexture calls */
+    textureWrites: [] as { mipLevel: number; size: number[]; bytes: number }[],
     /** Canvas context configurations */
     configs: [] as GPUCanvasConfiguration[],
     /** Clear color of the last render pass */
@@ -131,7 +133,12 @@ export function fakeDevice(limits?: Record<string, number>, features: Iterable<s
             return { entryPoint: desc.compute.entryPoint };
         },
         createRenderPipeline: () => ({}),
-        createTexture: () => ({ createView: view, destroy() {} }),
+        createTexture: (desc: GPUTextureDescriptor) => {
+            const size = desc.size as number[] | { width: number; height: number };
+            const [width, height] = Array.isArray(size) ? size : [size.width, size.height];
+            return { width, height, mipLevelCount: desc.mipLevelCount ?? 1, createView: view, destroy() {} };
+        },
+        createSampler: () => ({}),
         createBindGroup: (desc: GPUBindGroupDescriptor) => {
             // Compute layout: binding 1 = positions
             const entry = [...desc.entries].find(e => e.binding === 1);
@@ -202,6 +209,9 @@ export function fakeDevice(limits?: Record<string, number>, features: Iterable<s
                 new Uint8Array(buf.data, offset, n).set(src.subarray(start, start + n));
                 gpu.writes.push({ buffer: buf, bytes: n });
             },
+            writeTexture(dest: { mipLevel?: number }, data: ArrayBufferView, _layout: unknown, size: number[]) {
+                gpu.textureWrites.push({ mipLevel: dest.mipLevel ?? 0, size, bytes: data.byteLength });
+            },
             submit(cmds: FakeCommands[]) {
                 for (const cmd of cmds) {
                     if (cmd.dispatched > 0 && positions) {
@@ -231,7 +241,7 @@ export const WEBGPU_GLOBALS: Record<string, Record<string, number>> = {
     },
     GPUShaderStage: { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 },
     GPUMapMode: { READ: 1, WRITE: 2 },
-    GPUTextureUsage: { RENDER_ATTACHMENT: 16 },
+    GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
 };
 
 /** A `navigator.gpu` that hands out a new fake device per request */
@@ -276,6 +286,7 @@ export function resetGPU(): void {
     gpu.requestedLimits = undefined;
     gpu.deviceLimits = {};
     gpu.configs = [];
+    gpu.textureWrites = [];
     gpu.adapterFeatures = [];
     gpu.passNanoseconds = 2_500_000;
     gpu.clearValue = null;

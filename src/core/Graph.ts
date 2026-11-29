@@ -7,7 +7,7 @@
 // ============================================================
 
 import { PairIndex } from './PairIndex';
-import type { EdgeDash, EdgeStyle } from '../types';
+import type { EdgeDash, EdgeStyle, NodeShape, NodeStyle, ImageSource } from '../types';
 import type {
     NodeId, EdgeId, Node, Edge,
     NodeInput, EdgeInput,
@@ -21,6 +21,9 @@ import { seededRandom, hashPoint } from '../utils/random';
 // -----------------------------------------------------------
 
 const GROWTH_FACTOR = 2;
+
+/** Node shapes, by their id in the renderer's node style */
+const SHAPES: NodeShape[] = ['circle', 'square', 'diamond', 'triangle', 'hexagon'];
 
 /** Dash patterns, by their id in the packed edge style */
 const DASHES: EdgeDash[] = ['solid', 'dashed', 'dotted', 'dash-dot'];
@@ -46,7 +49,7 @@ export const SLOT_SPAN = 2 ** 26;
 /** Generations wrap after 2^27 reuses of one slot */
 const GEN_SPAN = 2 ** 27;
 
-function growBuffer<T extends Float32Array | Uint32Array | Uint8Array>(
+function growBuffer<T extends Float32Array | Uint32Array | Uint16Array | Uint8Array>(
     old: T,
     newLength: number,
 ): T {
@@ -145,6 +148,17 @@ export class Graph {
 
     /** Bumped whenever a node or edge is hidden or shown */
     visibilityVersion: number = 0;
+
+    // --- Node styles: shape, border, icon / image (allocated once one is set) ---
+    // Shape id and border width × 4 (CSS px) per node, border colors
+    // (RGBA 0-1, a < 0: default rim), icons and images by node.
+    private nodeShapes: Uint8Array | null = null;
+    private nodeBorderWidths: Uint16Array | null = null;
+    private nodeBorderColors: Float32Array | null = null;
+    private nodeIcons: Map<NodeId, string> | null = null;
+    private nodeImages: Map<NodeId, ImageSource> | null = null;
+    /** Bumped when any node's style changes (the renderer re-packs them) */
+    nodeStyleVersion: number = 0;
 
     // --- Edge styles: width, opacity, dash (allocated once one is set) ---
     // Per edge, packed as the renderer uses it: width × 16 (CSS px,
@@ -420,6 +434,13 @@ export class Graph {
             this.nodeKeyIndex.set(input.key, id);
         }
 
+        // Shape, border, icon (a reused slot starts plain)
+        if (this.nodeShapes) this.resetNodeStyle(id);
+        if (input.shape != null || input.borderWidth != null || input.borderColor != null ||
+            input.icon != null || input.image != null) {
+            this.setNodeStyle(id, input);
+        }
+
         this.dirtyNodes = true;
         this.dirtyNodeAttributes = true;
         return id;
@@ -452,6 +473,7 @@ export class Graph {
         this.colors[id * 4 + 3] = 0;
         this.sizes[id] = 0;
         this.customColor[id] = 0;
+        this.resetNodeStyle(id);
         if (this.hiddenNodes > 0 && this.nodeHidden![id]) {
             // A new node in this slot starts visible
             this.nodeHidden![id] = 0;
@@ -488,7 +510,7 @@ export class Graph {
     /** Get a node view (allocates - use sparingly in hot paths) */
     getNode(id: NodeId): Node | null {
         if (id < 0 || id >= this.nodeCount || this.nodeTags[id] === undefined) return null;
-        return {
+        const node: Node = {
             id: this.nodeHandle(id),
             key: this.nodeKeys[id],
             tag: this.nodeTags[id],
@@ -501,7 +523,94 @@ export class Graph {
             a: this.colors[id * 4 + 3],
             properties: this.nodeProperties[id],
         };
+        // (only when styles exist at all: this is a hot path)
+        return this.nodeShapes ? Object.assign(node, this.getNodeStyle(id)) : node;
     }
+
+    // --- Node styles ---
+
+    /**
+     * Set (parts of) a node's own shape, border and icon / image; null
+     * goes back to the default, left out stays as it is
+     */
+    setNodeStyle(id: NodeId, style: NodeStyle): void {
+        if (!this.isNodeActive(id)) return;
+        this.allocNodeStyles();
+        if (style.shape !== undefined) {
+            this.nodeShapes![id] = style.shape === null ? 0 : Math.max(0, SHAPES.indexOf(style.shape));
+        }
+        if (style.borderWidth !== undefined) {
+            this.nodeBorderWidths![id] = style.borderWidth === null ? 0
+                : Math.min(0xFFFF, 1 + Math.round(Math.max(0, style.borderWidth) * 4));
+        }
+        if (style.borderColor !== undefined) {
+            const c = style.borderColor === null ? [0, 0, 0, -1] : parseColor(style.borderColor);
+            this.nodeBorderColors!.set(c, id * 4);
+        }
+        if (style.icon !== undefined) {
+            if (style.icon === null || style.icon === '') this.nodeIcons!.delete(id);
+            else this.nodeIcons!.set(id, style.icon);
+        }
+        if (style.image !== undefined) {
+            if (style.image === null || style.image === '') this.nodeImages!.delete(id);
+            else this.nodeImages!.set(id, style.image);
+        }
+        this.nodeStyleVersion++;
+        this.dirtyNodeAttributes = true;
+    }
+
+    private allocNodeStyles(): void {
+        if (this.nodeShapes) return;
+        this.nodeShapes = new Uint8Array(this.nodeCapacity);
+        this.nodeBorderWidths = new Uint16Array(this.nodeCapacity);
+        this.nodeBorderColors = new Float32Array(this.nodeCapacity * 4);
+        for (let i = 3; i < this.nodeBorderColors.length; i += 4) this.nodeBorderColors[i] = -1;
+        this.nodeIcons = new Map();
+        this.nodeImages = new Map();
+    }
+
+    private resetNodeStyle(id: NodeId): void {
+        if (!this.nodeShapes) return;
+        const had = this.nodeShapes[id] !== 0 || this.nodeBorderWidths![id] !== 0 ||
+            this.nodeBorderColors![id * 4 + 3] >= 0 || this.nodeIcons!.has(id) || this.nodeImages!.has(id);
+        this.nodeShapes[id] = 0;
+        this.nodeBorderWidths![id] = 0;
+        this.nodeBorderColors!.set([0, 0, 0, -1], id * 4);
+        this.nodeIcons!.delete(id);
+        this.nodeImages!.delete(id);
+        if (had) this.nodeStyleVersion++;
+    }
+
+    /** A node's own style (only what's set) */
+    getNodeStyle(id: NodeId): {
+        shape?: NodeShape; borderWidth?: number; borderColor?: [number, number, number, number];
+        icon?: string; image?: ImageSource;
+    } {
+        if (!this.nodeShapes) return {};
+        const style: ReturnType<Graph['getNodeStyle']> = {};
+        if (this.nodeShapes[id]) style.shape = SHAPES[this.nodeShapes[id]];
+        const bw = this.nodeBorderWidths![id];
+        if (bw) style.borderWidth = (bw - 1) / 4;
+        const bc = this.nodeBorderColors!;
+        if (bc[id * 4 + 3] >= 0) style.borderColor = [bc[id * 4], bc[id * 4 + 1], bc[id * 4 + 2], bc[id * 4 + 3]];
+        const icon = this.nodeIcons!.get(id);
+        if (icon !== undefined) style.icon = icon;
+        const image = this.nodeImages!.get(id);
+        if (image !== undefined) style.image = image;
+        return style;
+    }
+
+    /** Whether any node has its own style (to skip per-node lookups when none does) */
+    get hasNodeStyles(): boolean {
+        return this.nodeShapes !== null;
+    }
+
+    /** For the renderer: shape id, border width × 4 + 1 (0: default), border color (a < 0: default) */
+    nodeShapeOf(id: NodeId): number { return this.nodeShapes ? this.nodeShapes[id] : 0; }
+    nodeBorderOf(id: NodeId): number { return this.nodeBorderWidths ? this.nodeBorderWidths[id] : 0; }
+    nodeBorderColorsArray(): Float32Array | null { return this.nodeBorderColors; }
+    nodeIconOf(id: NodeId): string | undefined { return this.nodeIcons?.get(id); }
+    nodeImageOf(id: NodeId): ImageSource | undefined { return this.nodeImages?.get(id); }
 
     /** Get node properties without allocating a view */
     getNodeProperties(id: NodeId): Record<string, unknown> | undefined {
@@ -1135,6 +1244,12 @@ export class Graph {
         this.lanes = null;
         this.edgeStyles = null;
         this.maxEdgeWidth = 0;
+        this.nodeShapes = null;
+        this.nodeBorderWidths = null;
+        this.nodeBorderColors = null;
+        this.nodeIcons = null;
+        this.nodeImages = null;
+        this.nodeStyleVersion++;
         this.nodeHidden = null;
         this.edgeHidden = null;
         this.hiddenNodes = 0;
@@ -1209,6 +1324,13 @@ export class Graph {
         this.sizes = growBuffer(this.sizes, newCapacity);
         this.customColor = growBuffer(this.customColor, newCapacity);
         if (this.nodeHidden) this.nodeHidden = growBuffer(this.nodeHidden, newCapacity);
+        if (this.nodeShapes) {
+            this.nodeShapes = growBuffer(this.nodeShapes, newCapacity);
+            this.nodeBorderWidths = growBuffer(this.nodeBorderWidths!, newCapacity);
+            const old = this.nodeBorderColors!;
+            this.nodeBorderColors = growBuffer(old, newCapacity * 4);
+            for (let i = old.length + 3; i < this.nodeBorderColors.length; i += 4) this.nodeBorderColors[i] = -1;
+        }
         this.nodeGen = growBuffer(this.nodeGen, newCapacity);
         this.nodeTags.length = newCapacity;
         this.nodeProperties.length = newCapacity;

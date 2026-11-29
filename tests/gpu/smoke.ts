@@ -365,6 +365,32 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
     camera.setZoom(before.zoom);
 }
 
+// Shapes and borders
+{
+    device.pushErrorScope('validation');
+    // Node a at (-0.6, 0.6), made radius 0.3 world (38 px): a point in
+    // the square's corner is outside the circle
+    graph.setNodeSize(a, 30);
+    const corner = toPixel(-0.6 + 0.24, 0.6 + 0.24);
+    renderer.renderFrame(59);
+    const circleCorner = await readPixel(...corner);
+    graph.setNodeStyle(a, { shape: 'square' });
+    renderer.renderFrame(60);
+    const squareCorner = await readPixel(...corner);
+    check('nodes take their shape', isBackground(circleCorner) && squareCorner[0] > 150, `${fmt(circleCorner)} → ${fmt(squareCorner)}`);
+    graph.setNodeSize(a, 6);
+    graph.setNodeStyle(a, { shape: null, borderWidth: 3, borderColor: '#00ff00' });
+    renderer.renderFrame(61);
+    const [cx, cy] = toPixel(-0.6, 0.6);
+    const rim = await readPixel(cx + 6, cy);
+    const middle = await readPixel(cx, cy);
+    graph.setNodeStyle(a, { borderWidth: null, borderColor: null });
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('nodes take their border', rim[1] > 150 && middle[0] > 150 && middle[1] < 60, `rim ${fmt(rim)}, middle ${fmt(middle)}`);
+    check('node styles have no validation errors', err === null, err?.message);
+}
+
 // Hidden nodes aren't drawn (flags buffer), and come back
 {
     device.pushErrorScope('validation');
