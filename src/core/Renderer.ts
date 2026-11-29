@@ -5,7 +5,7 @@
 // and the render loop. Uploads only dirty buffers.
 // ============================================================
 
-import type { GraphGPUOptions, RenderStats } from '../types';
+import type { GraphGPUOptions, GraphGPUError, RenderStats } from '../types';
 import type { Graph } from './Graph';
 import { Camera } from './Camera';
 import type { PositionTarget } from '../layout/GPUForceLayout';
@@ -27,6 +27,12 @@ const DEFAULT_FONT_FAMILY = '-apple-system,"Segoe UI",Helvetica,Arial,sans-serif
 
 /** Edge edits always patched one run at a time, below this many */
 const MIN_EDGE_PATCHES = 64;
+
+/** Waits between attempts to get a new device after a device loss, ms */
+const RECOVERY_DELAYS = [0, 250, 1000, 4000];
+
+/** Distinct error messages reported per device (the same error repeats every frame) */
+const MAX_REPORTED_ERRORS = 64;
 
 export class Renderer implements PositionTarget {
     private device!: GPUDevice;
@@ -168,10 +174,15 @@ export class Renderer implements PositionTarget {
         return ok;
     }
 
-    /** Request a device and create every GPU resource on it */
-    private async setupDevice(): Promise<boolean> {
+    /**
+     * Request a device and create every GPU resource on it. While
+     * recovering from a device loss, failures aren't reported here
+     * (the retries are).
+     */
+    private async setupDevice(recovering: boolean = false): Promise<boolean> {
+        const unavailable = () => { if (!recovering) this.options.onWebGPUUnavailable?.(); };
         if (!navigator.gpu) {
-            this.options.onWebGPUUnavailable?.();
+            unavailable();
             return false;
         }
 
@@ -182,12 +193,12 @@ export class Renderer implements PositionTarget {
         try {
             const adapter = await navigator.gpu.requestAdapter();
             if (!adapter || this.destroyed) {
-                if (!adapter) this.options.onWebGPUUnavailable?.();
+                if (!adapter) unavailable();
                 return false;
             }
             device = await adapter.requestDevice();
         } catch {
-            this.options.onWebGPUUnavailable?.();
+            unavailable();
             return false;
         }
         if (this.destroyed) {
@@ -207,12 +218,17 @@ export class Renderer implements PositionTarget {
             });
         } catch {
             device.destroy();
-            this.options.onWebGPUUnavailable?.();
+            unavailable();
             return false;
         }
 
         this.device = device;
+        this.reportedErrors.clear();
         device.lost?.then((info) => this.handleDeviceLost(device, info));
+        // Errors nobody captured (validation, out of memory...)
+        device.onuncapturederror = (event: GPUUncapturedErrorEvent) => {
+            if (device === this.device) this.reportGPUError(event.error);
+        };
 
         this.resizeCanvas(true);
         this.createPipelines();
@@ -253,7 +269,60 @@ export class Renderer implements PositionTarget {
         this.graph.dirtyNodeAttributes = true;
         this.selectionDirty = true;
 
-        await this.setupDevice();
+        // A few tries, further and further apart (the GPU process may
+        // be restarting), then give up loudly
+        for (const delay of RECOVERY_DELAYS) {
+            if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+            if (this.destroyed) return;
+            if (await this.setupDevice(true)) return;
+        }
+        this.reportError('device-lost', `graphGPU: the GPU device was lost (${info.message || info.reason}) and couldn't be recovered`);
+        this.options.onWebGPUUnavailable?.();
+    }
+
+    // =========================================================
+    // Errors
+    // =========================================================
+
+    /** Called on GPU errors (by the owner: options.onError / the error event) */
+    onError?: (error: GraphGPUError) => void;
+
+    /** Messages already reported on this device */
+    private reportedErrors = new Set<string>();
+
+    /** Report an error once per device (validation errors repeat every frame) */
+    private reportError(kind: GraphGPUError['kind'], message: string): void {
+        if (this.reportedErrors.has(message) || this.reportedErrors.size >= MAX_REPORTED_ERRORS) return;
+        this.reportedErrors.add(message);
+        if (this.onError) this.onError({ kind, message });
+        else console.error(message);
+    }
+
+    private reportGPUError(error: GPUError, context?: string): void {
+        const kind = typeof GPUOutOfMemoryError !== 'undefined' && error instanceof GPUOutOfMemoryError ? 'out-of-memory'
+            : typeof GPUInternalError !== 'undefined' && error instanceof GPUInternalError ? 'internal'
+            : 'validation';
+        this.reportError(kind, context ? `graphGPU: ${context}: ${error.message}` : `graphGPU: ${error.message}`);
+    }
+
+    /**
+     * Create a (big) buffer, reporting a failed allocation with what
+     * it was for, rather than as a later, puzzling validation error
+     */
+    private createBuffer(desc: GPUBufferDescriptor, what: string): GPUBuffer {
+        const device = this.device;
+        const scoped = typeof device.pushErrorScope === 'function';
+        if (scoped) device.pushErrorScope('out-of-memory');
+        const buffer = device.createBuffer(desc);
+        if (scoped) {
+            // (Promise.resolve: some implementations answer synchronously)
+            void Promise.resolve(device.popErrorScope()).then((error) => {
+                if (error && device === this.device) {
+                    this.reportGPUError(error, `couldn't allocate ${what} (${formatBytes(desc.size)})`);
+                }
+            }, () => {});
+        }
+        return buffer;
     }
 
     /** Get the camera for external manipulation */
@@ -452,23 +521,24 @@ export class Renderer implements PositionTarget {
         this.gpuSizes?.destroy();
         this.gpuSelection?.destroy();
 
-        this.gpuPositions = this.device.createBuffer({
+        const what = `node buffers for ${cap} nodes`;
+        this.gpuPositions = this.createBuffer({
             size: cap * 2 * 4,
             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE |
                 GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-        });
-        this.gpuColors = this.device.createBuffer({
+        }, what);
+        this.gpuColors = this.createBuffer({
             size: cap * 4 * 4,
             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        });
-        this.gpuSizes = this.device.createBuffer({
+        }, what);
+        this.gpuSizes = this.createBuffer({
             size: cap * 4,
             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        });
-        this.gpuSelection = this.device.createBuffer({
+        }, what);
+        this.gpuSelection = this.createBuffer({
             size: cap * 4,
             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        });
+        }, what);
         this.gpuNodeCapacity = cap;
         this.createEdgeBindGroup();
 
@@ -487,10 +557,10 @@ export class Renderer implements PositionTarget {
     private reallocEdgeBuffers(capacity: number): void {
         const cap = Math.max(capacity, 512);
         this.gpuEdges?.destroy();
-        this.gpuEdges = this.device.createBuffer({
+        this.gpuEdges = this.createBuffer({
             size: cap * 3 * 4, // src, tgt, packed color
             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        });
+        }, `the edge buffer for ${cap} edges`);
         this.gpuEdgeCapacity = cap;
         this.edgeData = new Uint32Array(cap * 3);
         this.edgesUploaded = false; // a fresh, empty buffer
@@ -1384,6 +1454,11 @@ function packColor(r: number, g: number, b: number, selected: boolean = false): 
     // Alpha: 255 = normal, 128 = selected (0 = removed slot)
     const alpha = selected ? 128 : 255;
     return (to8(r) | (to8(g) << 8) | (to8(b) << 16) | (alpha << 24)) >>> 0;
+}
+
+/** A byte count, human-readable */
+function formatBytes(bytes: number): string {
+    return bytes >= 1 << 20 ? `${(bytes / (1 << 20)).toFixed(0)} MiB` : `${(bytes / 1024).toFixed(0)} KiB`;
 }
 
 /** CSS rgba() string from a 0-1 RGBA tuple */

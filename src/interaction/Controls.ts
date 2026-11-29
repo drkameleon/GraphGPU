@@ -387,7 +387,8 @@ export class InteractionController {
         return best;
     }
 
-    private listens(type: GraphGPUEventType): boolean {
+    /** Whether anyone listens to an event */
+    listens(type: GraphGPUEventType): boolean {
         return (this.listeners.get(type)?.size ?? 0) > 0;
     }
 

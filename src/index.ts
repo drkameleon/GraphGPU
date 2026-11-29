@@ -124,6 +124,13 @@ export class GraphGPU {
         // The GPU layout lives on the device: stop it if that's lost
         this.renderer.onDeviceLost = () => this.stopGPULayout();
 
+        // GPU errors: to onError and the error event, else the console
+        this.renderer.onError = (error) => {
+            options.onError?.(error);
+            if (this.controls.listens('error')) this.controls.emit('error', error);
+            else if (!options.onError) console.error(error.message);
+        };
+
         // Controls
         this.controls = new InteractionController(
             this.canvas,

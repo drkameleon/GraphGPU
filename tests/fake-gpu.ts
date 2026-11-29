@@ -8,7 +8,7 @@ import {
     WEBGPU_GLOBALS, fakeNavigatorGPU, fakeWebGPUContext,
 } from './fake-device';
 
-export { gpu, fakeDevice, releaseMaps, FakeBuffer, loseDevice } from './fake-device';
+export { gpu, fakeDevice, releaseMaps, FakeBuffer, loseDevice, raiseGPUError } from './fake-device';
 
 /**
  * Install WebGPU globals, a fake `navigator.gpu` and a fake

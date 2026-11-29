@@ -123,7 +123,8 @@ new GraphGPU({
         maxLength?: number,     // truncate with an ellipsis
     },
     onWebGPUUnavailable?: () => void,
-    onDeviceLost?: (info) => void,  // the renderer recovers by itself
+    onDeviceLost?: (info) => void,  // the renderer recovers by itself (a few tries)
+    onError?: (error) => void,      // GPU errors, also the `error` event (else: the console)
 })
 ```
 
@@ -212,8 +213,12 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 `layout:start` · `layout:tick` (`{ iteration, energy }`) · `layout:stop` · `render:frame` (render stats: `fps`, `frameTime`, `nodeCount`, `edgeCount`, ...)
 
 ```typescript
+`error` (`{ kind, message }`): GPU validation errors, failed allocations (saying what for), and a lost device that couldn't be recovered (`kind: 'device-lost'`). Each distinct error is reported once per device.
+
+```typescript
 g.on('layout:stop', () => g.fitView());
 g.on('render:frame', (e) => console.log(e.target.fps));
+g.on('error', (e) => showBanner(e.target.message));
 ```
 
 ### Physics Engine
