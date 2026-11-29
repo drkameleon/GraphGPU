@@ -679,7 +679,7 @@ describe('Renderer: device limits', () => {
         // Room for 1000 edges (12 B each) and 512 nodes (16 B of color each)
         const { h, c, errors } = await withLimits({}, { maxBufferSize: 12_000, maxStorageBufferBindingSize: 8 * 512 });
         for (let i = 0; i < 600; i++) h.put('n');
-        for (let i = 0; i < 1500; i++) h.link(i % 600, 'e', (i * 7 + 1) % 600);
+        for (let i = 0; i < 1500; i++) h.link(i % 600, 'e', (i + 1 + Math.floor(i / 600)) % 600);
         await flushFrames(2);
         expect(gpu.errors).toEqual([]);
         expect(gpu.draws.slice(-2)).toEqual([[6, 1000], [6, 512]]);
@@ -859,6 +859,60 @@ describe('Renderer: stats', () => {
         expect(gpu.errors).toEqual([]);
         h.destroy();
         c.remove();
+    });
+});
+
+describe('Renderer: parallel edges and self-loops', () => {
+    const CURVE = 6 * 16; // vertices per curved edge
+
+    /** The renderer's curve list, as [src | lane << 26, tgt] per entry */
+    function curves(): [number, number][] {
+        const r = (g as unknown as { renderer: { curveData: Uint32Array; curveCount: number } }).renderer;
+        return Array.from({ length: r.curveCount }, (_, k) => [r.curveData[k * 3], r.curveData[k * 3 + 1]]);
+    }
+
+    it('draws the second edge of a pair, and loops, as curves', async () => {
+        await flushFrames(1);
+        g.link(1, 'again', 0); // 0 → 1 exists: lane 1
+        g.link(3, 'self', 3);  // a loop
+        gpu.draws = [];
+        await flushFrames(1);
+        expect(gpu.draws).toEqual([[6, 11], [CURVE, 2], [6, 10]]);
+        expect(curves()).toEqual([[1 | (1 << 26), 0], [3, 3]]);
+        expect(gpu.errors).toEqual([]);
+    });
+
+    it('keeps the curve list up to date incrementally', async () => {
+        const [again] = g.link(1, 'again', 0);
+        const [loop] = g.link(3, 'self', 3);
+        const [third] = g.link(0, 'third', 1);
+        await flushFrames(1);
+        expect(curves()).toHaveLength(3);
+        g.unlink(again); // swap-removed: the last one moves in
+        await flushFrames(1);
+        expect(curves()).toEqual([[0 | (2 << 26), 1], [3, 3]]);
+        g.unput(3); // the loop goes with its node
+        await flushFrames(1);
+        expect(curves()).toEqual([[0 | (2 << 26), 1]]);
+        g.unlink(third);
+        gpu.draws = [];
+        await flushFrames(1);
+        expect(curves()).toEqual([]);
+        expect(gpu.draws.some(([v]) => v === CURVE)).toBe(false);
+        expect(g.edge(loop)).toBeNull();
+        expect(gpu.errors).toEqual([]);
+    });
+
+    it('selects curved edges too', async () => {
+        const [again] = g.link(1, 'again', 0);
+        await flushFrames(1);
+        g.selectEdges(again);
+        await flushFrames(1);
+        const r = (g as unknown as { renderer: { curveData: Uint32Array } }).renderer;
+        expect(r.curveData[2] >>> 24).toBe(128); // alpha 128: selected
+        g.clearSelection();
+        await flushFrames(1);
+        expect(r.curveData[2] >>> 24).toBe(255);
     });
 });
 

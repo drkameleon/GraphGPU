@@ -758,3 +758,76 @@ describe('Graph: seeded positions', () => {
         expect(run()).toEqual(first);
     });
 });
+
+describe('Graph: edge lanes (parallel edges, self-loops)', () => {
+    function graphWith(n: number): Graph {
+        const g = new Graph();
+        for (let i = 0; i < n; i++) g.addNode({ tag: 'n' });
+        return g;
+    }
+    const link = (g: Graph, a: number, b: number) => g.addEdge({ tag: 'e', source: a, target: b });
+
+    it('gives each edge of a pair its own lane, either direction', () => {
+        const g = graphWith(3);
+        const e = [link(g, 0, 1), link(g, 1, 0), link(g, 0, 1), link(g, 1, 2), link(g, 2, 2), link(g, 2, 2)];
+        const lanes = g.edgeLanes();
+        expect(e.map((id) => lanes[id])).toEqual([0, 1, 2, 0, 0, 1]);
+    });
+
+    it('keeps lanes stable on removal, and reuses the lowest free one', () => {
+        const g = graphWith(2);
+        g.edgeLanes(); // built: maintained incrementally from here
+        const a = link(g, 0, 1), b = link(g, 0, 1), c = link(g, 1, 0);
+        g.removeEdge(a);
+        expect([g.edgeLanes()[b], g.edgeLanes()[c]]).toEqual([1, 2]); // untouched
+        const d = link(g, 0, 1);
+        expect(g.edgeLanes()[d]).toBe(0);
+        g.removeNode(0);
+        const e = link(g, 1, g.addNode({ tag: 'n' }));
+        expect(g.edgeLanes()[e]).toBe(0);
+    });
+
+    it('builds the same lanes lazily as incrementally', () => {
+        const rand = seededRandom(5);
+        const lazy = graphWith(40), eager = graphWith(40);
+        eager.edgeLanes();
+        const ids: number[] = [];
+        for (let i = 0; i < 3000; i++) {
+            const a = Math.floor(rand() * 40), b = Math.floor(rand() * 40);
+            ids.push(link(lazy, a, b));
+            link(eager, a, b);
+        }
+        // Reference: lowest free lane per unordered pair, in insertion order
+        const taken = new Map<string, number>();
+        const expected = ids.map((id) => {
+            const a = lazy.edgeIndices[id * 2], b = lazy.edgeIndices[id * 2 + 1];
+            const key = `${Math.min(a, b)}-${Math.max(a, b)}`;
+            const mask = taken.get(key) ?? 0;
+            let lane = 0;
+            while (lane < 31 && mask & (1 << lane)) lane++;
+            taken.set(key, mask | (1 << lane));
+            return lane;
+        });
+        expect(ids.map((id) => lazy.edgeLanes()[id])).toEqual(expected);
+        expect(ids.map((id) => eager.edgeLanes()[id])).toEqual(expected);
+    });
+
+    it('survives many pairs (index growth) and clear()', () => {
+        const g = graphWith(2000);
+        g.edgeLanes();
+        for (let i = 0; i < 1999; i++) link(g, i, i + 1);
+        const again = link(g, 1000, 999);
+        expect(g.edgeLanes()[again]).toBe(1);
+        g.clear();
+        for (let i = 0; i < 2; i++) g.addNode({ tag: 'n' });
+        expect(g.edgeLanes()[link(g, 0, 1)]).toBe(0);
+    });
+
+    it('shares the last lane past 32 edges', () => {
+        const g = graphWith(2);
+        const ids = Array.from({ length: 40 }, () => link(g, 0, 1));
+        const lanes = ids.map((id) => g.edgeLanes()[id]);
+        expect(lanes.slice(0, 32)).toEqual(Array.from({ length: 32 }, (_, i) => i));
+        expect(new Set(lanes.slice(32))).toEqual(new Set([31]));
+    });
+});

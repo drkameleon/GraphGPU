@@ -211,6 +211,42 @@ renderer.renderFrame(48);
 const gone = await sample(0, 0.6);
 check('removed edge is not drawn', isBackground(gone), fmt(gone));
 
+// -----------------------------------------------------------
+// Parallel edges curve apart, self-loops loop
+// -----------------------------------------------------------
+
+{
+    device.pushErrorScope('validation');
+    const green = (id: number) => graph.edgeColors.set([0, 1, 0], id * 3);
+    const there = graph.addEdge({ tag: 'link', source: a, target: b });
+    const back = graph.addEdge({ tag: 'link', source: b, target: a }); // lane 1: bulges up by 0.18
+    const loop = graph.addEdge({ tag: 'link', source: a, target: a });
+    [there, back, loop].forEach(green);
+    graph.invalidateEdges();
+    renderer.renderFrame(50);
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('curves have no validation errors', err === null, err?.message);
+
+    const straight = await sample(0, 0.6);
+    const curve = await sample(0, 0.78);
+    const between = await sample(0, 0.69);
+    check('the first edge of a pair stays straight', straight[1] > 150, fmt(straight));
+    check('the second one curves around it', curve[1] > 150 && isBackground(between), `${fmt(curve)}, between ${fmt(between)}`);
+    // Node radius 0.06: the loop's far side is 0.11 out, up-right
+    const far = 0.06 + 0.0144 + 0.036;
+    const loopPx = await sample(-0.6 + far * Math.SQRT1_2, 0.6 + far * Math.SQRT1_2);
+    const opposite = await sample(-0.6 - far * Math.SQRT1_2, 0.6 - far * Math.SQRT1_2);
+    check('self-loops are drawn next to their node', loopPx[1] > 100 && isBackground(opposite), `${fmt(loopPx)}, opposite ${fmt(opposite)}`);
+
+    graph.removeEdge(there);
+    graph.removeEdge(back);
+    graph.removeEdge(loop);
+    renderer.renderFrame(52);
+    const curveGone = await sample(0, 0.78);
+    check('removed curves are not drawn', isBackground(curveGone), fmt(curveGone));
+}
+
 device.pushErrorScope('validation');
 for (let i = 0; i < 5000; i++) graph.addNode({ tag: 't', x: Math.random() * 2 - 1, y: Math.random() * 2 - 1 });
 for (let i = 0; i < 10000; i++) {

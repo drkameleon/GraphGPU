@@ -3,6 +3,7 @@
 // ============================================================
 
 import { MIN_MASS, OVERLAP_STIFFNESS } from '../layout/options';
+import { CURVES_WGSL } from '../core/EdgeCurves';
 
 /** Node vertex + fragment shader (instanced quads with SDF circles + selection halo) */
 export const NODE_SHADER = /* wgsl */ `
@@ -124,12 +125,14 @@ fn fs_node(in: VSOut) -> @location(0) vec4f {
  * drawn from, so moving nodes never requires re-uploading edges.
  * Instances with color alpha 0 are removed slots and get culled.
  *
- * FIX: The perpendicular vector is now computed in screen-space
- * (aspect-corrected) so that edge width is uniform regardless of
- * the edge's angle.  Previously, the perpendicular was computed
- * directly in NDC, where X and Y have different scales (due to
- * aspectRatio), causing horizontal and vertical edges to appear
- * at different widths.
+ * The source id's top 6 bits hold the edge's lane (see
+ * EdgeCurves): lane 0 edges are straight quads (vs_edge); the
+ * others and self-loops are drawn from their own, compact
+ * instance list as curves of CURVE_SEGMENTS quads (vs_curve),
+ * skipped by vs_edge.
+ *
+ * Widths are computed in screen space (aspect-corrected), so they
+ * are the same whatever the edge's angle.
  */
 export const EDGE_SHADER = /* wgsl */ `
 
@@ -152,6 +155,11 @@ struct FrameUniforms {
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<storage, read> positions: array<vec2f>;
+@group(0) @binding(2) var<storage, read> sizes: array<f32>;
+
+${CURVES_WGSL}
+
+const ID_MASK: u32 = 0x3FFFFFFu;
 
 struct VSOut {
   @builtin(position) position: vec4f,
@@ -169,6 +177,70 @@ fn applyCamera(pos: vec2f) -> vec2f {
   );
 }
 
+/** A direction through the camera (no translation) */
+fn cameraDir(d: vec2f) -> vec2f {
+  let cam = frame.camera;
+  return vec2f(d.x * cam.col0.x + d.y * cam.col1.x, d.x * cam.col0.y + d.y * cam.col1.y);
+}
+
+/** An instance that draws nothing */
+fn hidden(color: vec3f) -> VSOut {
+  var out: VSOut;
+  out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+  out.alpha = 0.0;
+  out.vEdge = 0.0;
+  out.color = color;
+  out.halfWidth = 0.0;
+  return out;
+}
+
+/** Line half-width in pixels: node-scaled (at least 1.25px), or the fixed edgeWidth */
+fn halfWidthPx(selected: bool) -> f32 {
+  let cameraZoom = length(vec2f(frame.camera.col0.x, frame.camera.col0.y));
+  let projectedNodeR = frame.nodeScale * 0.01 * cameraZoom;
+  let minWidth = 2.5 / frame.viewport.y;
+  var w = max(minWidth, projectedNodeR) * frame.viewport.y * 0.5;
+  if (frame.edgeWidth > 0.0) {
+    w = frame.edgeWidth * 0.5;
+  }
+  if (selected) {
+    w = w * 2.0 + 1.0;
+  }
+  return w;
+}
+
+/**
+ * The vertex at clip-space point p, offset sideways by s (-1, +1)
+ * from the line along clip-space direction dir
+ */
+fn lineVertex(p: vec2f, dir: vec2f, s: f32, color: vec4f) -> VSOut {
+  // Square screen space (aspect-corrected), for the perpendicular
+  let aspect = frame.viewport.x / frame.viewport.y;
+  let screenDir = vec2f(dir.x * aspect, dir.y);
+  let len = length(screenDir);
+  if (len < 1e-7) {
+    return hidden(color.rgb);
+  }
+  let fwd = screenDir / len;
+  let ndcPerp = vec2f(-fwd.y / aspect, fwd.x);
+
+  // Alpha 128 marks a selected edge (255 = normal)
+  let selected = color.a < 0.9;
+  let halfWidth = halfWidthPx(selected);
+  // A perpendicular offset of 1 (in these units) spans viewport.y / 2
+  // pixels. Grow the quad by 1px so the antialiasing ramp fits outside.
+  let pxPerUnit = frame.viewport.y * 0.5;
+  let quadHalf = halfWidth + 1.0;
+
+  var out: VSOut;
+  out.position = vec4f(p + ndcPerp * s * (quadHalf / pxPerUnit), 0.0, 1.0);
+  out.alpha = select(frame.edgeOpacity, 1.0, selected);
+  out.vEdge = s * quadHalf;
+  out.color = color.rgb;
+  out.halfWidth = halfWidth;
+  return out;
+}
+
 // Per-vertex data for edge quad (6 verts = 2 tris)
 // t: position along edge (0=source, 1=target)
 // s: perpendicular offset (-1=left, +1=right)
@@ -181,77 +253,43 @@ fn vs_edge(
   @location(0) ends: vec2u,
   @location(1) packedColor: vec4f,
 ) -> VSOut {
-  let t = ET[vi];
-  let s = ES[vi];
-  let edgeColor = packedColor.rgb;
-
-  var out: VSOut;
-
-  // Removed edge slot: emit a degenerate vertex outside the clip volume
-  if (packedColor.a == 0.0) {
-    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
-    out.alpha = 0.0;
-    out.vEdge = 0.0;
-    out.color = edgeColor;
-    out.halfWidth = 0.0;
-    return out;
+  let src = ends.x & ID_MASK;
+  let lane = ends.x >> 26u;
+  // Removed slot (alpha 0), or drawn by vs_curve
+  if (packedColor.a == 0.0 || lane != 0u || src == ends.y) {
+    return hidden(packedColor.rgb);
   }
-  // Alpha 128 marks a selected edge (255 = normal)
-  let selected = packedColor.a < 0.9;
 
-  let srcProj = applyCamera(positions[ends.x]);
+  let srcProj = applyCamera(positions[src]);
   let tgtProj = applyCamera(positions[ends.y]);
+  return lineVertex(mix(srcProj, tgtProj, ET[vi]), tgtProj - srcProj, ES[vi], packedColor);
+}
 
-  // ── Compute perpendicular in screen-space to fix aspect distortion ──
-  let aspect = frame.viewport.x / frame.viewport.y;
-
-  // Stretch NDC → square screen-space
-  let screenSrc = vec2f(srcProj.x * aspect, srcProj.y);
-  let screenTgt = vec2f(tgtProj.x * aspect, tgtProj.y);
-  let screenDir = screenTgt - screenSrc;
-  let screenLen = length(screenDir);
-
-  if (screenLen < 0.0001) {
-    out.position = vec4f(srcProj, 0.0, 1.0);
-    out.alpha = 0.0;
-    out.vEdge = 0.0;
-    out.color = edgeColor;
-    out.halfWidth = 0.0;
-    return out;
+@vertex
+fn vs_curve(
+  @builtin(vertex_index) vi: u32,
+  @location(0) ends: vec2u,
+  @location(1) packedColor: vec4f,
+) -> VSOut {
+  if (packedColor.a == 0.0) {
+    return hidden(packedColor.rgb);
   }
+  let src = ends.x & ID_MASK;
+  let lane = ends.x >> 26u;
+  let tgt = ends.y;
 
-  let screenFwd = screenDir / screenLen;
-  let screenPerp = vec2f(-screenFwd.y, screenFwd.x);
-
-  // Convert perpendicular back to NDC space
-  let ndcPerp = vec2f(screenPerp.x / aspect, screenPerp.y);
-
-  // Width: based on projected node radius
-  let cameraZoom = length(vec2f(frame.camera.col0.x, frame.camera.col0.y));
-  let nodeWorldSize = frame.nodeScale * 0.01;
-  let projectedNodeR = nodeWorldSize * cameraZoom;
-  let minWidth = 2.5 / frame.viewport.y;
-
-  // A perpendicular offset of 1 (in these units) spans viewport.y / 2
-  // pixels. Grow the quad by 1px so the antialiasing ramp fits outside.
-  let pxPerUnit = frame.viewport.y * 0.5;
-  var halfWidthPx = max(minWidth, projectedNodeR) * pxPerUnit;
-  if (frame.edgeWidth > 0.0) {
-    halfWidthPx = frame.edgeWidth * 0.5;
+  // Quad per segment; neighbors share their vertices exactly (same t,
+  // same tangent), so segments join without gaps or overlaps
+  let corner = vi % 6u;
+  let t = (f32(vi / 6u) + ET[corner]) / f32(CURVE_SEGMENTS);
+  var c: CurvePoint;
+  if (src == tgt) {
+    let baseWidth = frame.nodeScale * 0.01;
+    c = loopAt(positions[src], sizes[src] * baseWidth, baseWidth, lane, t);
+  } else {
+    c = bezierAt(positions[src], positions[tgt], src, tgt, lane, t);
   }
-  if (selected) {
-    halfWidthPx = halfWidthPx * 2.0 + 1.0;
-  }
-  let quadHalf = halfWidthPx + 1.0;
-
-  let pos = mix(srcProj, tgtProj, t) + ndcPerp * s * (quadHalf / pxPerUnit);
-
-  out.position = vec4f(pos, 0.0, 1.0);
-  out.alpha = select(frame.edgeOpacity, 1.0, selected);
-  out.vEdge = s * quadHalf;
-  out.color = edgeColor;
-  out.halfWidth = halfWidthPx;
-  return out;
+  return lineVertex(applyCamera(c.pos), cameraDir(c.dir), ES[corner], packedColor);
 }
 
 @fragment

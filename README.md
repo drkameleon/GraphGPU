@@ -78,6 +78,7 @@ setTimeout(() => g.fitView(), 2000);
 - **Render on demand** — frames are only drawn when something changes: an idle graph costs nothing
 - **Physics** — gravitational repulsion, Hooke spring edges, central gravity, viscous damping
 - **Dual layout engines** — CPU force layout with Barnes-Hut O(n log n) repulsion (optionally in a Web Worker, off the main thread), GPU compute shaders for large graphs (writing straight into the render buffers, no per-frame copies)
+- **Multigraphs** — parallel edges (either direction) curve apart, self-loops loop next to their node; picking and edge labels follow the curves
 - **Static layouts** — circular and grid arrangements, grouped by tag and spaced by node size
 - **Animated mode** — live physics simulation with interactive drag (pinned nodes, elastic rebalancing)
 - **8 built-in palettes** — `default`, `vibrant`, `pastel`, `earthy`, `inferno`, `playful`, `viridis`, `rainbow`

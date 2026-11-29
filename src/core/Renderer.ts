@@ -10,6 +10,7 @@ import type { Graph } from './Graph';
 import { Camera } from './Camera';
 import type { PositionTarget } from '../layout/GPUForceLayout';
 import { NODE_SHADER, EDGE_SHADER } from '../shaders';
+import { CURVE_SEGMENTS, curveControl } from './EdgeCurves';
 import { parseColor } from '../utils/color';
 import { offsetWithin } from '../utils/dom';
 import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits';
@@ -45,6 +46,7 @@ export class Renderer implements PositionTarget {
     // Pipelines
     private nodePipeline!: GPURenderPipeline;
     private edgePipeline!: GPURenderPipeline;
+    private curvePipeline!: GPURenderPipeline;
 
     // GPU Buffers - Nodes
     private gpuPositions!: GPUBuffer;
@@ -60,8 +62,22 @@ export class Renderer implements PositionTarget {
     private edgeUniformBuffer!: GPUBuffer;
     private edgeBindGroup!: GPUBindGroup;
 
-    // CPU edge staging: [src, tgt, packedColor] per edge slot
+    // CPU edge staging: [src | lane << 26, tgt, packedColor] per edge slot
     private edgeData: Uint32Array = new Uint32Array(0);
+
+    // Curved edges (parallel ones past the first, self-loops): drawn
+    // from their own compact copy, with many more vertices each
+    private gpuCurves: GPUBuffer | null = null;
+    private gpuCurveCapacity: number = 0;
+    private curveData: Uint32Array = new Uint32Array(0);
+    /** Curve list → edge slot */
+    private curveSlots: Int32Array = new Int32Array(0);
+    /** Edge slot → its place in the curve list (-1: drawn straight) */
+    private curveOf: Int32Array = new Int32Array(0);
+    private curveCount: number = 0;
+    /** Curve list entries changed since the last upload: [from, to) */
+    private curveDirtyFrom: number = Infinity;
+    private curveDirtyTo: number = 0;
 
     // Edges currently on the GPU (re-uploaded only when edges change)
     /** The GPU edge list is complete (else: next upload is a full one) */
@@ -304,6 +320,9 @@ export class Renderer implements PositionTarget {
         this.gpuEdgeCapacity = 0;
         this.edgesUploaded = false;
         this.drawnEdges = 0;
+        this.gpuCurves = null;
+        this.gpuCurveCapacity = 0;
+        this.curveCount = 0;
         this.visibleEdges = 0;
         this.graph.dirtyNodes = true;
         this.graph.dirtyNodeAttributes = true;
@@ -620,22 +639,32 @@ export class Renderer implements PositionTarget {
                     visibility: GPUShaderStage.VERTEX,
                     buffer: { type: 'read-only-storage' },
                 },
+                {
+                    // Node sizes (self-loops are sized by their node)
+                    binding: 2,
+                    visibility: GPUShaderStage.VERTEX,
+                    buffer: { type: 'read-only-storage' },
+                },
             ],
         });
 
-        this.edgePipeline = this.device.createRenderPipeline({
-            layout: this.device.createPipelineLayout({
-                bindGroupLayouts: [this.edgeBindGroupLayout],
-            }),
+        // Straight edges (vs_edge) and curved ones (vs_curve): same
+        // instance format, layout and fragment shader
+        const edgeLayout = this.device.createPipelineLayout({
+            bindGroupLayouts: [this.edgeBindGroupLayout],
+        });
+        const edgePipeline = (entryPoint: string) => this.device.createRenderPipeline({
+            layout: edgeLayout,
             vertex: {
                 module: edgeModule,
-                entryPoint: 'vs_edge',
+                entryPoint,
                 buffers: [{
-                    // Per-instance: endpoints (2 × u32) + color (rgba8, a = 0 → hidden)
+                    // Per-instance: endpoints (2 × u32, lane in the source's top bits)
+                    // + color (rgba8, a = 0 → hidden)
                     arrayStride: 12,
                     stepMode: 'instance',
                     attributes: [
-                        { shaderLocation: 0, offset: 0, format: 'uint32x2' },   // src, tgt
+                        { shaderLocation: 0, offset: 0, format: 'uint32x2' },   // src | lane, tgt
                         { shaderLocation: 1, offset: 8, format: 'unorm8x4' },   // color
                     ],
                 }],
@@ -648,6 +677,8 @@ export class Renderer implements PositionTarget {
             primitive: { topology: 'triangle-list' },
             multisample: { count: sampleCount },
         });
+        this.edgePipeline = edgePipeline('vs_edge');
+        this.curvePipeline = edgePipeline('vs_curve');
 
         // --- Uniform buffers ---
         this.nodeUniformBuffer = this.device.createBuffer({
@@ -674,6 +705,7 @@ export class Renderer implements PositionTarget {
             entries: [
                 { binding: 0, resource: { buffer: this.edgeUniformBuffer } },
                 { binding: 1, resource: { buffer: this.gpuPositions } },
+                { binding: 2, resource: { buffer: this.gpuSizes } },
             ],
         });
     }
@@ -707,7 +739,7 @@ export class Renderer implements PositionTarget {
         }, what);
         this.gpuSizes = this.createBuffer({
             size: cap * 4,
-            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         }, what);
         this.gpuSelection = this.createBuffer({
             size: cap * 4,
@@ -737,6 +769,8 @@ export class Renderer implements PositionTarget {
         }, `the edge buffer for ${cap} edges`);
         this.gpuEdgeCapacity = cap;
         this.edgeData = new Uint32Array(cap * 3);
+        this.curveOf = new Int32Array(cap).fill(-1);
+        this.curveCount = 0;
         this.edgesUploaded = false; // a fresh, empty buffer
     }
 
@@ -823,8 +857,14 @@ export class Renderer implements PositionTarget {
         if (!full && edits!.length > MIN_EDGE_PATCHES && edits!.length > edgeCount / 8) full = true;
 
         const data = this.edgeData;
+        this.lanes = this.graph.edgeLanes();
         if (full) {
             let visible = 0;
+            // The curve list is rebuilt along
+            this.curveOf.fill(-1);
+            this.curveCount = 0;
+            this.curveDirtyFrom = 0;
+            this.curveDirtyTo = 0;
             for (let i = 0; i < edgeCount; i++) visible += this.packEdge(i);
             if (edgeCount > 0) {
                 this.device.queue.writeBuffer(this.gpuEdges, 0, data.buffer, 0, edgeCount * 3 * 4);
@@ -839,6 +879,7 @@ export class Renderer implements PositionTarget {
                     // Removed from the tail: no longer drawn at all
                     visible--;
                     data[i * 3] = data[i * 3 + 1] = data[i * 3 + 2] = 0;
+                    this.placeCurve(i, false);
                 }
             }
             slots.sort((a, b) => a - b);
@@ -858,8 +899,70 @@ export class Renderer implements PositionTarget {
             this.visibleEdges = visible;
         }
 
+        this.uploadCurves();
         this.drawnEdges = edgeCount;
         this.edgesUploaded = true;
+    }
+
+    /** The graph's edge lanes, as of the current upload */
+    private lanes: Uint8Array = new Uint8Array(0);
+
+    /** Put an edge slot in the curve list (or take it out), with its current data */
+    private placeCurve(i: number, curved: boolean): void {
+        let k = this.curveOf[i];
+        if (curved) {
+            if (k < 0) {
+                k = this.curveCount++;
+                if (this.curveSlots.length <= k) {
+                    this.curveSlots = growInt32(this.curveSlots, Math.max(64, k * 2));
+                    const data = new Uint32Array(this.curveSlots.length * 3);
+                    data.set(this.curveData);
+                    this.curveData = data;
+                }
+                this.curveSlots[k] = i;
+                this.curveOf[i] = k;
+            }
+            this.curveData.set(this.edgeData.subarray(i * 3, i * 3 + 3), k * 3);
+            this.markCurve(k);
+        } else if (k >= 0) {
+            // Swap-remove: the last entry takes its place
+            const last = --this.curveCount;
+            if (k !== last) {
+                const moved = this.curveSlots[last];
+                this.curveSlots[k] = moved;
+                this.curveOf[moved] = k;
+                this.curveData.copyWithin(k * 3, last * 3, last * 3 + 3);
+                this.markCurve(k);
+            }
+            this.curveOf[i] = -1;
+        }
+    }
+
+    private markCurve(k: number): void {
+        if (k < this.curveDirtyFrom) this.curveDirtyFrom = k;
+        if (k + 1 > this.curveDirtyTo) this.curveDirtyTo = k + 1;
+    }
+
+    /** Write the changed part of the curve list (all of it into a new, bigger buffer) */
+    private uploadCurves(): void {
+        const count = this.curveCount;
+        let from = this.curveDirtyFrom, to = Math.min(this.curveDirtyTo, count);
+        this.curveDirtyFrom = Infinity;
+        this.curveDirtyTo = 0;
+        if (count > this.gpuCurveCapacity) {
+            const cap = Math.min(Math.max(64, count * 2), this.maxEdgeSlots());
+            this.gpuCurves?.destroy();
+            this.gpuCurves = this.createBuffer({
+                size: cap * 12,
+                usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+            }, `the curved-edge buffer for ${cap} edges`);
+            this.gpuCurveCapacity = cap;
+            from = 0;
+            to = count;
+        }
+        if (to > from) {
+            this.device.queue.writeBuffer(this.gpuCurves!, from * 12, this.curveData.buffer, from * 12, (to - from) * 12);
+        }
     }
 
     /** Pack one edge slot into the staging data; 1 if it's drawn */
@@ -874,12 +977,16 @@ export class Renderer implements PositionTarget {
             data[o] = 0;
             data[o + 1] = 0;
             data[o + 2] = 0;
+            this.placeCurve(i, false);
             return 0;
         }
         const c = g.edgeColors;
-        data[o] = src;
+        const lane = this.lanes[i];
+        data[o] = (src | (lane << 26)) >>> 0;
         data[o + 1] = tgt;
         data[o + 2] = packColor(c[i * 3], c[i * 3 + 1], c[i * 3 + 2], this.selectedEdges.has(i));
+        // Lane 1+ and self-loops are drawn as curves, from the curve list
+        this.placeCurve(i, lane !== 0 || src === tgt);
         return 1;
     }
 
@@ -972,6 +1079,11 @@ export class Renderer implements PositionTarget {
             pass.setBindGroup(0, this.edgeBindGroup);
             pass.setVertexBuffer(0, this.gpuEdges);
             pass.draw(6, this.drawnEdges);
+            if (this.curveCount > 0) {
+                pass.setPipeline(this.curvePipeline);
+                pass.setVertexBuffer(0, this.gpuCurves!);
+                pass.draw(6 * CURVE_SEGMENTS, this.curveCount);
+            }
         }
 
         // Draw nodes
@@ -1189,6 +1301,11 @@ export class Renderer implements PositionTarget {
         const c = this.graph.edgeColors;
         this.edgeData[id * 3 + 2] = packColor(c[id * 3], c[id * 3 + 1], c[id * 3 + 2], this.selectedEdges.has(id));
         this.device.queue.writeBuffer(this.gpuEdges, id * 12 + 8, this.edgeData.buffer as ArrayBuffer, (id * 3 + 2) * 4, 4);
+        const k = this.curveOf[id];
+        if (k >= 0 && k < this.gpuCurveCapacity) {
+            this.curveData[k * 3 + 2] = this.edgeData[id * 3 + 2];
+            this.device.queue.writeBuffer(this.gpuCurves!, k * 12 + 8, this.curveData.buffer as ArrayBuffer, (k * 3 + 2) * 4, 4);
+        }
     }
 
     /** Clear all selections */
@@ -1374,6 +1491,7 @@ export class Renderer implements PositionTarget {
         const edgeWidthPx = Math.max(2.5, projectedNodeR * 1.0);
         const edgeIndices = graph.edgeIndices;
         const edgeSlots = graph.edgeSlots;
+        const lanes = graph.edgeLanes();
         if (this.labelEdges.length < edgeSlots) {
             this.labelEdges = new Int32Array(edgeSlots * 2);
             this.labelInfo = new Float64Array(edgeSlots * 2 * 4);
@@ -1395,8 +1513,17 @@ export class Renderer implements PositionTarget {
             if (!graph.isNodeActive(src) || !graph.isNodeActive(tgt)) continue;
 
             const sx1 = SX[src], sy1 = SY[src], sx2 = SX[tgt], sy2 = SY[tgt];
-            const mx = (positions[src * 2] + positions[tgt * 2]) * 0.5;
-            const my = (positions[src * 2 + 1] + positions[tgt * 2 + 1]) * 0.5;
+            let mx = (positions[src * 2] + positions[tgt * 2]) * 0.5;
+            let my = (positions[src * 2 + 1] + positions[tgt * 2 + 1]) * 0.5;
+            const lane = lanes[eid];
+            if (lane !== 0 && src !== tgt) {
+                // Curved: at the curve's middle (halfway to its control
+                // point), where it runs parallel to the line
+                const [cx, cy] = curveControl(
+                    positions[src * 2], positions[src * 2 + 1], positions[tgt * 2], positions[tgt * 2 + 1], src, tgt, lane);
+                mx = (mx + cx) * 0.5;
+                my = (my + cy) * 0.5;
+            }
             const sx = (mx * m[0] + my * m[4] + m[8] + 1) * 0.5 * cw;
             const sy = (-(mx * m[1] + my * m[5] + m[9]) + 1) * 0.5 * ch;
             if (sx < -80 || sx > cw + 80 || sy < -40 || sy > ch + 40) continue;
@@ -1621,6 +1748,7 @@ export class Renderer implements PositionTarget {
         this.gpuSizes?.destroy();
         this.gpuSelection?.destroy();
         this.gpuEdges?.destroy();
+        this.gpuCurves?.destroy();
         this.nodeUniformBuffer?.destroy();
         this.edgeUniformBuffer?.destroy();
         this.msaaTexture?.destroy();
@@ -1655,6 +1783,13 @@ export class Renderer implements PositionTarget {
 // -----------------------------------------------------------
 // Helpers
 // -----------------------------------------------------------
+
+/** An Int32Array grown to `length`, contents kept */
+function growInt32(a: Int32Array, length: number): Int32Array {
+    const b = new Int32Array(length);
+    b.set(a);
+    return b;
+}
 
 /**
  * A frame's stats: the in-view counts are counted when first read.

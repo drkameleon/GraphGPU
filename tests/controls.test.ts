@@ -718,3 +718,29 @@ describe('InteractionController: event positions', () => {
         expect(log[0].originalEvent).toBeUndefined();
     });
 });
+
+// -----------------------------------------------------------
+// Curved edges
+// -----------------------------------------------------------
+
+describe('InteractionController: curved edges', () => {
+    it('picks parallel edges by their curve', () => {
+        const straight = graph.addEdge({ tag: 'e', source: a, target: b });
+        const back = graph.addEdge({ tag: 'e', source: b, target: a }); // lane 1: bulges up
+        // Straight line through (550, 300); the curve's middle is 0.15 up (45px)
+        expect(controls.hitTestEdge(550, 300)).toBe(straight);
+        expect(controls.hitTestEdge(550, 255)).toBe(back);
+        expect(controls.hitTestEdge(550, 345)).toBeNull(); // nothing below
+    });
+
+    it('picks self-loops', () => {
+        const loop = graph.addEdge({ tag: 'e', source: b, target: b });
+        // Lane 0: up-right of the node, its far side ~0.66 from the center
+        const far = 0.36 + 0.216 * 1.4;
+        const [x, y] = camera.worldToScreen(1 + far * Math.SQRT1_2, far * Math.SQRT1_2);
+        expect(controls.hitTestEdge(x, y)).toBe(loop);
+        // ...and nothing on the other side of the node
+        const [ox, oy] = camera.worldToScreen(1 - far * Math.SQRT1_2, -far * Math.SQRT1_2);
+        expect(controls.hitTestEdge(ox, oy)).toBeNull();
+    });
+});

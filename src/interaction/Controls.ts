@@ -22,6 +22,7 @@ export interface PinnableLayout {
 }
 import { NodeGrid } from './SpatialIndex';
 import { offsetWithin } from '../utils/dom';
+import { CURVE_SEGMENTS, curveControl, curvePoint, loopGeometry, loopPoint } from '../core/EdgeCurves';
 
 interface DragState {
     active: boolean;
@@ -369,30 +370,60 @@ export class InteractionController {
         const graph = this.graph;
         const pos = graph.positions;
         const idx = graph.edgeIndices;
+        const lanes = graph.edgeLanes();
+        const baseWidth = this.nodeScale * 0.01;
         let best: EdgeId | null = null;
         let bestDist = tolerance;
 
         for (let e = 0; e < graph.edgeSlots; e++) {
             if (graph.getEdgeTag(e) === undefined) continue;
             const a = idx[e * 2], b = idx[e * 2 + 1];
-            if (a === b || !graph.isNodeActive(a) || !graph.isNodeActive(b)) continue;
+            if (!graph.isNodeActive(a) || !graph.isNodeActive(b)) continue;
 
             const ax = pos[a * 2], ay = pos[a * 2 + 1];
             const bx = pos[b * 2], by = pos[b * 2 + 1];
-            // Quick reject on the segment's bounding box
-            if (wx < Math.min(ax, bx) - tolerance || wx > Math.max(ax, bx) + tolerance ||
-                wy < Math.min(ay, by) - tolerance || wy > Math.max(ay, by) + tolerance) continue;
-
-            const dx = bx - ax, dy = by - ay;
-            const lenSq = dx * dx + dy * dy;
-            const t = lenSq > 0 ? Math.max(0, Math.min(1, ((wx - ax) * dx + (wy - ay) * dy) / lenSq)) : 0;
-            const dist = Math.hypot(wx - (ax + t * dx), wy - (ay + t * dy));
+            const lane = lanes[e];
+            let dist: number;
+            if (a === b) {
+                // Self-loop: the arc of its circle outside the node
+                const loop = loopGeometry(ax, ay, graph.sizes[a] * baseWidth, baseWidth, lane);
+                if (Math.abs(wx - loop.cx) > loop.radius + tolerance || Math.abs(wy - loop.cy) > loop.radius + tolerance) continue;
+                dist = this.distanceToCurve(wx, wy, (t, out) => loopPoint(loop, t, out));
+            } else if (lane > 0) {
+                // Curved: the curve lies within the triangle of its control points
+                const [cx, cy] = curveControl(ax, ay, bx, by, a, b, lane);
+                if (wx < Math.min(ax, bx, cx) - tolerance || wx > Math.max(ax, bx, cx) + tolerance ||
+                    wy < Math.min(ay, by, cy) - tolerance || wy > Math.max(ay, by, cy) + tolerance) continue;
+                dist = this.distanceToCurve(wx, wy, (t, out) => curvePoint(ax, ay, bx, by, cx, cy, t, out));
+            } else {
+                // Quick reject on the segment's bounding box
+                if (wx < Math.min(ax, bx) - tolerance || wx > Math.max(ax, bx) + tolerance ||
+                    wy < Math.min(ay, by) - tolerance || wy > Math.max(ay, by) + tolerance) continue;
+                dist = distanceToSegment(wx, wy, ax, ay, bx, by);
+            }
             if (dist < bestDist) {
                 bestDist = dist;
                 best = e;
             }
         }
         return best;
+    }
+
+    private curvePt: [number, number] = [0, 0];
+
+    /** Distance to a curve, as drawn: CURVE_SEGMENTS straight segments */
+    private distanceToCurve(x: number, y: number, at: (t: number, out: [number, number]) => [number, number]): number {
+        const p = this.curvePt;
+        at(0, p);
+        let px = p[0], py = p[1];
+        let min = Infinity;
+        for (let i = 1; i <= CURVE_SEGMENTS; i++) {
+            at(i / CURVE_SEGMENTS, p);
+            min = Math.min(min, distanceToSegment(x, y, px, py, p[0], p[1]));
+            px = p[0];
+            py = p[1];
+        }
+        return min;
     }
 
     /** Whether anyone listens to an event */
@@ -869,6 +900,14 @@ export class InteractionController {
         this.detach();
         this.listeners.clear();
     }
+}
+
+/** Distance from (x, y) to the segment (ax, ay)-(bx, by) */
+function distanceToSegment(x: number, y: number, ax: number, ay: number, bx: number, by: number): number {
+    const dx = bx - ax, dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / lenSq)) : 0;
+    return Math.hypot(x - (ax + t * dx), y - (ay + t * dy));
 }
 
 /**
