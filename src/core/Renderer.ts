@@ -362,6 +362,10 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         });
     }
 
+    protected maxTargetSize(): number {
+        return this.device?.limits.maxTextureDimension2D ?? 8192;
+    }
+
     protected resizeTarget(changed: boolean): void {
         if (this.antialias && this.device && (changed || !this.msaaTexture)) {
             this.msaaTexture?.destroy();
