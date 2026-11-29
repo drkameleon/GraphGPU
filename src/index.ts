@@ -151,7 +151,7 @@ export class GraphGPU {
             options.nodeSize,
         );
         if (options.edgeWidth) this.controls.setEdgeWidth(options.edgeWidth);
-        this.controls.setNodeSizeLimits(...this.renderer.getNodeSizeLimits());
+        this.controls.setNodeSizeLimits(...this.renderer.getNodeSizeLimits(), () => this.renderer.getPixelRatio());
 
         // Dragged nodes are held in place by whichever layout runs
         this.controls.setDragPins(this.dragPins);

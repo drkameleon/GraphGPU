@@ -376,10 +376,10 @@ export class InteractionController {
             this.gridScale = radiusScale;
         }
         const [wx, wy] = this.camera.screenToWorld(screenX, screenY);
-        // Nodes are drawn within on-screen size limits: so are their hit circles
+        // Nodes are drawn within on-screen size limits: so are their hit
+        // circles (CSS px → canvas px → world; +20% like the radius)
         if (this.minNodeSize === 0 && this.maxNodeSize === 0) return this.grid.query(wx, wy);
-        const [, wy1] = this.camera.screenToWorld(screenX, screenY + 1);
-        const worldPerCss = Math.abs(wy1 - wy) * this.pixelScale() * 1.2;
+        const worldPerCss = this.camera.worldPerPixel() * this.pixelRatio() * 1.2;
         return this.grid.query(wx, wy, this.minNodeSize * worldPerCss,
             this.maxNodeSize > 0 ? this.maxNodeSize * worldPerCss : Infinity);
     }
@@ -387,10 +387,13 @@ export class InteractionController {
     /** On-screen node radius limits, CSS px (0: none; must match the renderer's) */
     private minNodeSize = 0;
     private maxNodeSize = 0;
+    /** Canvas pixels per CSS pixel (the renderer's; it follows devicePixelRatio) */
+    private pixelRatio: () => number = () => this.pixelScale();
 
-    setNodeSizeLimits(min: number, max: number): void {
+    setNodeSizeLimits(min: number, max: number, pixelRatio?: () => number): void {
         this.minNodeSize = Math.max(0, min);
         this.maxNodeSize = Math.max(0, max);
+        if (pixelRatio) this.pixelRatio = pixelRatio;
     }
 
     /**
