@@ -1636,6 +1636,7 @@ export { Graph } from './core/Graph';
 export type { GraphRemovalListener } from './core/Graph';
 export { Camera } from './core/Camera';
 export { Renderer } from './core/Renderer';
+export { BaseRenderer } from './core/BaseRenderer';
 export { ForceLayout } from './layout/ForceLayout';
 export type { StabilizeOptions } from './layout/ForceLayout';
 export { GPUForceLayout } from './layout/GPUForceLayout';
