@@ -35,7 +35,7 @@ export const EDGE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1 + 4 + 4); // 96 bytes
 /** Nodes are never drawn smaller than this radius on screen, CSS px (they'd flicker in and out) */
 export const DEFAULT_MIN_NODE_SIZE = 1.5;
 
-const DEFAULT_FONT_FAMILY = '-apple-system,"Segoe UI",Helvetica,Arial,sans-serif';
+export const DEFAULT_FONT_FAMILY = '-apple-system,"Segoe UI",Helvetica,Arial,sans-serif';
 
 /** Per-node flags (the node shader's `flags`) */
 const NODE_SELECTED = 1;
@@ -978,8 +978,23 @@ export abstract class BaseRenderer {
         this.edgeOpacity = opacity;
     }
 
+    /** Bumped when what labels say may have changed (options, captions): GPU labels rebuild */
+    labelOptionsVersion = 0;
+
+    /** Label text may have changed beyond the graph's data (captions, a format's inputs) */
+    invalidateLabels(): void {
+        this.labelOptionsVersion++;
+        this.invalidate();
+    }
+
+    /** Node labels are drawn on the GPU (not on the overlay) */
+    protected get gpuNodeLabels(): boolean {
+        return false;
+    }
+
     /** Change label options (merged into the current ones) */
     setLabelOptions(options: LabelOptions): void {
+        this.labelOptionsVersion++;
         this.invalidate();
         this.options = { ...this.options, labels: { ...this.options.labels, ...options } };
         if (options.color !== undefined) {
@@ -1340,6 +1355,9 @@ export abstract class BaseRenderer {
         this.labelSeenVersion = version;
         this.labelSeenVisibility = visibility;
         if (maxRadius < Math.min(threshold, 16) && this.hovered < 0 && this.focused < 0 && !this.anySelected) return;
+        // Node labels on the GPU: only edge labels here (if any can show)
+        const gpuNodes = this.gpuNodeLabels;
+        if (gpuNodes && ((labelOpts?.edges ?? true) === false || maxRadius < 16)) return;
         if (labelOpts?.visibleAtZoom !== undefined && this.camera.getZoom() < labelOpts.visibleAtZoom) return;
         const family = labelOpts?.font ?? DEFAULT_FONT_FAMILY;
 
@@ -1557,7 +1575,7 @@ export abstract class BaseRenderer {
         const haloSetting = labelOpts?.halo ?? below;
         const halo = haloSetting === false ? null
             : haloSetting === true ? this.backgroundCSS(0.85) : cssColor(haloSetting);
-        const labeled = lazy ? inViewCount : slots;
+        const labeled = gpuNodes ? 0 : lazy ? inViewCount : slots;
         for (let k = 0; k < labeled; k++) {
             const id = lazy ? inView![k] : k;
             const nodeScreenR = R[id];

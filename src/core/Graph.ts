@@ -196,6 +196,8 @@ export class Graph {
     dirtyEdges: boolean = true;
     /** Labels changed (node properties / tags, edge tags): redraw */
     dirtyLabels: boolean = false;
+    /** Bumped when label text may have changed (properties, tags, captions) */
+    labelsVersion: number = 0;
 
     /**
      * Bumped whenever nodes/edges are added or removed (not on
@@ -698,6 +700,7 @@ export class Graph {
         if (this.nodeProperties[id]) {
             this.nodeProperties[id][key] = value;
             this.dirtyLabels = true;
+            this.labelsVersion++;
         }
     }
 
@@ -707,6 +710,7 @@ export class Graph {
         if (replace) this.nodeProperties[id] = { ...properties };
         else Object.assign(this.nodeProperties[id], properties);
         this.dirtyLabels = true;
+        this.labelsVersion++;
     }
 
     /** Change a node's tag (recolored, unless its color was set explicitly) */
@@ -718,6 +722,7 @@ export class Graph {
             this.dirtyNodeAttributes = true;
         }
         this.dirtyLabels = true;
+        this.labelsVersion++;
     }
 
     // =========================================================
@@ -805,6 +810,7 @@ export class Graph {
             this.dirtyEdges = true;
         }
         this.dirtyLabels = true;
+        this.labelsVersion++;
     }
 
     /** Set an edge's color explicitly, or (null) back to its tag color */
@@ -838,6 +844,7 @@ export class Graph {
         if (replace) this.edgeProperties[id] = { ...properties };
         else Object.assign(this.edgeProperties[id], properties);
         this.dirtyLabels = true;
+        this.labelsVersion++;
     }
 
     /**
@@ -962,6 +969,7 @@ export class Graph {
         if (edges) for (const e of edges) this.markEdge(e);
         this.dirtyEdges = true;
         this.dirtyLabels = true;
+        this.labelsVersion++;
     }
 
     /** Hide or show an edge */
@@ -974,6 +982,7 @@ export class Graph {
         this.markEdge(id);
         this.dirtyEdges = true;
         this.dirtyLabels = true;
+        this.labelsVersion++;
     }
 
     // --- Lanes ---

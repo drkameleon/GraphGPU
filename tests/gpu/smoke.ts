@@ -160,6 +160,65 @@ const empty = await sample(0, 0.8);
 check('background stays empty', isBackground(empty), fmt(empty));
 
 // -----------------------------------------------------------
+// GPU labels. Deno has no Canvas2D: a stand-in draws every glyph as
+// a solid block its advance wide (24 px at the atlas size), so a
+// label is a bar of text color whose length shows the fitting
+// -----------------------------------------------------------
+
+{
+    const PAD = 12, CELL = 72, ADVANCE = 24;
+    (globalThis as Record<string, unknown>).OffscreenCanvas = class {
+        constructor(public width: number, public height: number) {}
+        getContext() {
+            return {
+                font: '', fillStyle: '', textAlign: '', textBaseline: '',
+                measureText: () => ({ width: ADVANCE }),
+                clearRect() {}, fillText() {},
+                getImageData: (_x: number, _y: number, w: number, h: number) => {
+                    const data = new Uint8ClampedArray(w * h * 4);
+                    for (let y = 18; y < CELL - 18; y++) {
+                        for (let x = PAD; x < PAD + ADVANCE; x++) data[(y * w + x) * 4 + 3] = 255;
+                    }
+                    return { data };
+                },
+            };
+        }
+    };
+    device.pushErrorScope('validation');
+    const c = graph.addNode({ tag: 'n', x: 0, y: 0.5, size: 30, color: '#ffffff' });
+    graph.setNodeProperties(c, { name: 'WW' });
+    renderer.setLabelOptions({ gpu: true });
+    renderer.renderFrame(30);
+    const [cx, cy] = toPixel(0, 0.5);
+    const at = (dx: number, dy: number) => readPixel(cx + dx, cy + dy);
+    const dark = (p: number[]) => p[0] < 100 && p[1] < 100 && p[2] < 100;
+    const white = (p: number[]) => p[0] > 200 && p[1] > 200 && p[2] > 200;
+    // r = 30 × 0.01 × 128 = 38.4 px: inside, font 10.75 px (× 0.224), "WW": 10.75 px wide
+    const middle = await at(0, 0), above = await at(0, -15), aside = await at(9, 0);
+    check('GPU label: dark text on a light node, centered', dark(middle) && white(above) && white(aside),
+        `${fmt(middle)} / above ${fmt(above)} / aside ${fmt(aside)}`);
+
+    // 20 glyphs (107 px) don't fit 1.6 r (61 px): 10 + an ellipsis (59 px)
+    graph.setNodeProperties(c, { name: 'W'.repeat(20) });
+    renderer.renderFrame(31);
+    const inBar = await at(26, 0), pastBar = await at(33, 0);
+    check('GPU label: cut and ellipsized to fit', dark(inBar) && white(pastBar), `${fmt(inBar)} / ${fmt(pastBar)}`);
+
+    // Small (r < 16 px): no label
+    graph.setNodeSize(c, 10);
+    renderer.renderFrame(32);
+    const small = await at(0, 0);
+    check('GPU label: none on small nodes', white(small), fmt(small));
+
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('GPU labels have no validation errors', err === null, err?.message);
+    renderer.setLabelOptions({ gpu: false });
+    graph.removeNode(c);
+    renderer.renderFrame(33);
+}
+
+// -----------------------------------------------------------
 // Moving a node: the edge must follow it (positions on the GPU)
 // -----------------------------------------------------------
 

@@ -772,7 +772,7 @@ export class GraphGPU {
         this.styles.setRules(rules);
         this.renderer.nodeCaption = this.styles.hasNodeCaptions ? (slot) => this.styles.nodeCaption(slot) : undefined;
         this.renderer.edgeCaption = this.styles.hasEdgeCaptions ? (slot) => this.styles.edgeCaption(slot) : undefined;
-        this.renderer.invalidate();
+        this.renderer.invalidateLabels();
     }
 
     /** The current style rules */
