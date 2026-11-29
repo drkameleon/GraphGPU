@@ -314,3 +314,57 @@ describe('ForceLayout: run loop', () => {
         layout.stop();
     });
 });
+
+describe('ForceLayout: frame budget', () => {
+    /** Fake clock: every tick (one positions write) takes `tickMs` */
+    function timedLayout(tickMs: number, frameBudget?: number) {
+        const g = randomGraph(30, 40);
+        const layout = new ForceLayout(g, { frameBudget, minVelocity: 0 });
+        let t = 0;
+        vi.spyOn(performance, 'now').mockImplementation(() => t);
+        // Advance the clock once per tick: wrap the private tick
+        const inner = layout as unknown as { tick: () => number };
+        const tick = inner.tick.bind(layout);
+        inner.tick = () => { t += tickMs; return tick(); };
+        return layout;
+    }
+
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('runs 3 ticks a frame when they are fast', () => {
+        const layout = timedLayout(1);
+        layout.advance();
+        expect(layout.iterations).toBe(3);
+    });
+
+    it('stops before a tick that would go past the budget', () => {
+        // 1 tick: 3 ms, 2 more would make 9 > 8
+        const layout = timedLayout(3);
+        layout.advance();
+        expect(layout.iterations).toBe(2);
+    });
+
+    it('always runs at least one tick', () => {
+        const layout = timedLayout(2000);
+        layout.advance();
+        expect(layout.iterations).toBe(1);
+        layout.advance();
+        expect(layout.iterations).toBe(2);
+    });
+
+    it('takes the budget from the options', () => {
+        const layout = timedLayout(3, 100);
+        layout.advance();
+        expect(layout.iterations).toBe(3);
+        const zero = timedLayout(0.001, 0);
+        zero.advance();
+        expect(zero.iterations).toBe(1);
+    });
+
+    it('still finishes at maxIterations when ticks are slow', () => {
+        const g = randomGraph(30, 40);
+        const layout = new ForceLayout(g, { maxIterations: 4, minVelocity: 0, frameBudget: 0 });
+        const results = [layout.advance(), layout.advance(), layout.advance(), layout.advance()];
+        expect(results.map((r) => r.finished)).toEqual([false, false, false, true]);
+    });
+});

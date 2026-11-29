@@ -199,8 +199,20 @@ export interface LayoutOptions {
     /** Barnes-Hut theta (for future GPU layout) */
     barnesHutTheta?: number;
 
-    /** Run the CPU force layout in a Web Worker (falls back to the main thread) */
-    useWorker?: boolean;
+    /**
+     * Run the CPU force layout in a Web Worker (falls back to the main
+     * thread). 'auto' (default): in a worker for graphs of 2000+ nodes
+     * (counted when the layout is created), where main-thread ticks
+     * get long enough to stutter the page.
+     */
+    useWorker?: boolean | 'auto';
+
+    /**
+     * CPU layout: time budget per animation frame, in ms. Up to 3
+     * ticks run per frame, but no further tick starts once it would
+     * go past the budget (at least one always runs). Default: 8
+     */
+    frameBudget?: number;
 
     // ── Legacy (mapped internally) ──
     /** @deprecated Use gravitationalConstant instead */

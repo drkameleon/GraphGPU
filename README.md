@@ -153,9 +153,9 @@ Node and edge ids are never reused: once a node is removed, its id stops working
 
 | Method | Description |
 |--------|-------------|
-| `startLayout(opts?)` | Start CPU force-directed layout (`useWorker: true` runs it in a Web Worker) |
+| `startLayout(opts?)` | Start CPU force-directed layout (in a Web Worker for 2000+ nodes, or as `useWorker` says) |
 | `stopLayout()` | Stop the running layout |
-| `stepLayout(n?)` | Run N layout steps synchronously (useful for pre-stabilization) |
+| `stepLayout(n?)` | Run N layout steps synchronously, on the main thread (blocks until done) |
 | `startGPULayout(opts?)` | Start GPU compute layout (falls back to CPU if unavailable); stops by itself once settled |
 | `stopGPULayout()` | Stop and destroy GPU layout resources |
 | `applyLayout('circular' \| 'grid', opts?)` | Arrange nodes instantly (grouped by tag), no simulation |
@@ -240,7 +240,7 @@ g.startLayout({
 > ```
 
 > [!TIP]
-> **Off the main thread**: `useWorker` runs the CPU layout in a Web Worker, so big layouts don't block the page. Positions are handed back and forth (transferred, not copied) once per frame, and nodes you drag keep their place. If workers aren't available, it quietly runs on the main thread instead.
+> **Off the main thread**: graphs of 2000+ nodes (counted when the layout starts) run the CPU layout in a Web Worker by default (`useWorker: 'auto'`), so big layouts don't block the page; `true` / `false` force it either way. Positions are handed back and forth (transferred, not copied) once per frame, and nodes you drag keep their place. If workers aren't available, it quietly runs on the main thread instead. On the main thread, a frame runs up to 3 ticks, but no more than fit in `frameBudget` (default: 8 ms; at least one).
 > ```typescript
 > g.startLayout({ useWorker: true });
 > // or, for every layout: new GraphGPU({ canvas, layout: { useWorker: true } })

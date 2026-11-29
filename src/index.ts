@@ -15,7 +15,7 @@ import { InteractionController, type PinnableLayout } from './interaction/Contro
 import { ForceLayout } from './layout/ForceLayout';
 import { GPUForceLayout, type GPUForceConfig } from './layout/GPUForceLayout';
 import { resolveLayoutOptions } from './layout/options';
-import { WorkerForceLayout } from './layout/WorkerForceLayout';
+import { WorkerForceLayout, AUTO_WORKER_NODES } from './layout/WorkerForceLayout';
 import { circularLayout, gridLayout, type StaticLayoutOptions } from './layout/StaticLayouts';
 import { PALETTES } from './utils/palette';
 import { parseColor } from './utils/color';
@@ -468,8 +468,10 @@ export class GraphGPU {
         repulsion?: number;
         attraction?: number;
         gravity?: number;
-        /** Run in a Web Worker (default: the `layout.useWorker` option) */
-        useWorker?: boolean;
+        /** Run in a Web Worker (default: the `layout.useWorker` option, else 'auto') */
+        useWorker?: boolean | 'auto';
+        /** Time budget per animation frame, in ms (default: 8) */
+        frameBudget?: number;
     }): void {
         // Replace (not stack) any running layout, keeping animated mode
         this.autoLayoutPending = false;
@@ -487,10 +489,16 @@ export class GraphGPU {
         }
     }
 
-    /** A CPU force layout (`opts` over the `layout` options), in a worker if asked for */
+    /**
+     * A CPU force layout (`opts` over the `layout` options), in a worker
+     * if asked for. 'auto' is decided here, by the graph's size now.
+     */
     private createLayout(overrides?: object): ForceLayout | WorkerForceLayout {
         const opts = resolveLayoutOptions<LayoutOptions>(this.options.layout, overrides, { type: 'force' });
-        const layout = opts.useWorker
+        const useWorker = opts.useWorker === undefined || opts.useWorker === 'auto'
+            ? this.graph.numNodes >= AUTO_WORKER_NODES
+            : opts.useWorker;
+        const layout = useWorker
             ? new WorkerForceLayout(this.graph, opts)
             : new ForceLayout(this.graph, opts);
         this.wireLayoutEvents(layout);

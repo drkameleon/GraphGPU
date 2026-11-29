@@ -98,9 +98,10 @@ function setup(nodes = 50, edges = 80, opts = {}) {
 
 describe('WorkerForceLayout', () => {
     it('runs the same physics as the main-thread layout', () => {
-        const { g, worker, layout } = setup();
+        // No frame budget: the tick count per frame mustn't depend on timing
+        const { g, worker, layout } = setup(50, 80, { frameBudget: Infinity });
         const ref = randomGraph(50, 80, 7);
-        const refLayout = new ForceLayout(ref, { type: 'force' });
+        const refLayout = new ForceLayout(ref, { type: 'force', frameBudget: Infinity });
 
         layout.start();
         expect(layout.inWorker).toBe(true);
@@ -134,7 +135,7 @@ describe('WorkerForceLayout', () => {
     });
 
     it('fires start, tick and stop', () => {
-        const { worker, layout } = setup(20, 20, { maxIterations: 9 });
+        const { worker, layout } = setup(20, 20, { maxIterations: 9, frameBudget: Infinity });
         const events: string[] = [];
         layout.onStart = () => events.push('start');
         layout.onTick = () => events.push('tick');
