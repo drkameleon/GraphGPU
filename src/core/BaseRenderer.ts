@@ -23,12 +23,15 @@ import { offsetWithin } from '../utils/dom';
 // -----------------------------------------------------------
 
 // NodeUniforms: camera (3×vec4) + viewport (vec2) + time (f32) + nodeScale (f32)
-//               + dim (+ 3 pad)
+//               + dim + minNodePx + maxNodePx (+ 1 pad)
 export const NODE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1 + 4); // 80 bytes
 
 // EdgeUniforms: camera (3×vec4) + viewport (vec2) + edgeOpacity + nodeScale
-//               + edgeWidth + arrows + dim (+ 1 pad)
-export const EDGE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1 + 4); // 80 bytes
+//               + edgeWidth + arrows + dim (+ 1 pad) + minNodePx + maxNodePx (+ 2 pad)
+export const EDGE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1 + 4 + 4); // 96 bytes
+
+/** Nodes are never drawn smaller than this radius on screen, CSS px (they'd flicker in and out) */
+export const DEFAULT_MIN_NODE_SIZE = 1.5;
 
 const DEFAULT_FONT_FAMILY = '-apple-system,"Segoe UI",Helvetica,Arial,sans-serif';
 
@@ -173,6 +176,9 @@ export abstract class BaseRenderer {
     protected nodeUniforms = new Float32Array(NODE_UNIFORM_SIZE / 4);
     protected edgeWidth: number = 0; // CSS px, 0 = scale with nodes
     protected arrows: boolean = false;
+    /** On-screen node radius limits, CSS px (0: none) */
+    protected minNodeSize: number = DEFAULT_MIN_NODE_SIZE;
+    protected maxNodeSize: number = 0;
 
     // Positions owned by the GPU layout (shared buffer, no CPU uploads)
     protected externalPositions: boolean = false;
@@ -200,6 +206,8 @@ export abstract class BaseRenderer {
         this.edgeOpacity = options.edgeOpacity ?? 0.12;
         this.edgeWidth = options.edgeWidth ?? 0;
         this.arrows = options.arrows ?? false;
+        this.minNodeSize = Math.max(0, options.minNodeSize ?? DEFAULT_MIN_NODE_SIZE);
+        this.maxNodeSize = Math.max(0, options.maxNodeSize ?? 0);
         this.labelsVisible = options.labels?.enabled ?? true;
         const labelColor = options.labels?.color;
         this.labelColor = labelColor === undefined ? null
@@ -230,6 +238,8 @@ export abstract class BaseRenderer {
         this.edgeOpacity = from.edgeOpacity;
         this.edgeWidth = from.edgeWidth;
         this.arrows = from.arrows;
+        this.minNodeSize = from.minNodeSize;
+        this.maxNodeSize = from.maxNodeSize;
         this.labelsVisible = from.labelsVisible;
         this.backgroundColor = from.backgroundColor;
         this.nodeFlags = from.nodeFlags.slice();
@@ -705,6 +715,9 @@ export abstract class BaseRenderer {
         uniforms[15] = this.nodeScale;
         const dim = this.highlighting ? 1 : 0;
         uniforms[16] = dim;
+        // On-screen node radius limits, in device px
+        uniforms[17] = this.minNodeSize * this.pixelRatio;
+        uniforms[18] = this.maxNodeSize * this.pixelRatio;
 
         // Edge uniforms: same camera/viewport, then edgeOpacity, nodeScale, edgeWidth
         const edgeUniforms = this.edgeUniforms;
@@ -714,6 +727,8 @@ export abstract class BaseRenderer {
         edgeUniforms[16] = this.edgeWidth * this.pixelRatio; // device pixels
         edgeUniforms[17] = this.arrows ? 1 : 0;
         edgeUniforms[18] = dim;
+        edgeUniforms[20] = uniforms[17];
+        edgeUniforms[21] = uniforms[18];
 
         // Edges first (behind nodes), then nodes
         this.draw(Math.min(this.graph.nodeSlots, this.gpuNodeCapacity));
@@ -824,6 +839,18 @@ export abstract class BaseRenderer {
     setEdgeWidth(width: number): void {
         this.invalidate();
         this.edgeWidth = Math.max(0, width);
+    }
+
+    /** On-screen node radius limits, CSS px (0: none) */
+    setNodeSizeLimits(min: number, max: number): void {
+        this.invalidate();
+        this.minNodeSize = Math.max(0, min);
+        this.maxNodeSize = Math.max(0, max);
+    }
+
+    /** On-screen node radius limits, CSS px: [min, max] (0: none) */
+    getNodeSizeLimits(): [number, number] {
+        return [this.minNodeSize, this.maxNodeSize];
     }
 
     /** Arrowheads at the target end of every edge */
@@ -1145,7 +1172,9 @@ export abstract class BaseRenderer {
         const sizes = graph.sizes;
         const m = this.camera.matrix;
         const camZoomGlobal = Math.abs(m[0]);
-        const nodeRadius = (size: number) => size * this.nodeScale * 0.01 * camZoomGlobal * cw * 0.5;
+        const minR = this.minNodeSize, maxR = this.maxNodeSize > 0 ? this.maxNodeSize : Infinity;
+        const nodeRadius = (size: number) => size <= 0 ? 0
+            : Math.min(maxR, Math.max(minR, size * this.nodeScale * 0.01 * camZoomGlobal * cw * 0.5));
 
         // Labels only appear on nodes at least 16px in radius (and
         // edge labels only alongside them): skip everything otherwise

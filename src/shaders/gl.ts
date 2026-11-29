@@ -25,6 +25,8 @@ uniform vec4 u_col2;
 uniform vec2 u_viewport;  // device pixels
 uniform float u_nodeScale;
 uniform float u_dim;      // 1: something is highlighted, dim the rest
+uniform float u_minNodePx; // node on-screen radius limits, device px (0: none)
+uniform float u_maxNodePx;
 
 uniform sampler2D u_positions;  // RG32F, a texel per node
 uniform sampler2D u_sizes;      // R32F, a texel per node
@@ -38,6 +40,15 @@ float nodeSize(uint id) { return texelFetch(u_sizes, texel(id), 0).x; }
 
 vec2 applyCamera(vec2 p) {
   return vec2(p.x * u_col0.x + p.y * u_col1.x + u_col2.x, p.x * u_col0.y + p.y * u_col1.y + u_col2.y);
+}
+
+/** A node's radius in world units: size-scaled, kept within the on-screen limits */
+float nodeRadius(float size) {
+  if (size <= 0.0) return 0.0;
+  float pxPerWorld = u_col1.y * u_viewport.y * 0.5;
+  float px = max(size * u_nodeScale * 0.01 * pxPerWorld, u_minNodePx);
+  if (u_maxNodePx > 0.0) px = min(px, u_maxNodePx);
+  return px / pxPerWorld;
 }
 
 /** A direction through the camera (no translation) */
@@ -81,7 +92,7 @@ void main() {
   bool hovered = (a_flags & NODE_HOVERED) != 0u;
   vec2 q = QUAD[gl_VertexID];
   float cameraZoom = length(u_col0.xy);
-  float worldSize = nodeSize(id) * u_nodeScale * 0.01;
+  float worldSize = nodeRadius(nodeSize(id));
   float finalWorldSize = worldSize * ((selected || hovered) ? 1.15 : 1.0);
   vec2 ndcSize = vec2(finalWorldSize * cameraZoom, finalWorldSize * cameraZoom * (u_viewport.x / u_viewport.y));
   gl_Position = vec4(applyCamera(nodePosition(id)) + q * ndcSize, 0.0, 1.0);
@@ -104,7 +115,8 @@ void main() {
   float dist = length(v_uv);
   if (dist > 1.0) discard;
   float aa = fwidth(dist);
-  float edge = smoothstep(1.0, 1.0 - aa * 2.0, dist);
+  // A 2px ramp, but no more than half the radius: tiny nodes stay solid dots
+  float edge = smoothstep(1.0, 1.0 - min(aa * 2.0, 0.5), dist);
 
   vec3 baseColor = v_color.rgb;
   vec3 finalColor = baseColor;
@@ -229,7 +241,7 @@ void arrowVertex(vec2 base, vec2 tip, int corner) {
 CurvePoint curveAt(uint src, uint tgt, uint lane, float t) {
   if (src == tgt) {
     float baseWidth = u_nodeScale * 0.01;
-    return loopAt(nodePosition(src), nodeSize(src) * baseWidth, baseWidth, lane, t);
+    return loopAt(nodePosition(src), nodeRadius(nodeSize(src)), baseWidth, lane, t);
   }
   return bezierAt(nodePosition(src), nodePosition(tgt), src, tgt, lane, t);
 }
@@ -254,7 +266,7 @@ void main() {
   float len = length(st - ss);
   if (len < 1e-7) { hide(); return; }
   vec2 fwd = (st - ss) / len;
-  float targetR = nodeSize(tgt) * u_nodeScale * 0.01 * u_col1.y;
+  float targetR = nodeRadius(nodeSize(tgt)) * u_col1.y;
   float arrowLen = arrowLengthPx(halfWidthPx(edgeSelected())) / (u_viewport.y * 0.5);
   vec2 tip = st - fwd * targetR;
   vec2 base = tip - fwd * arrowLen;
@@ -270,7 +282,7 @@ void main() {
     float baseWidth = u_nodeScale * 0.01;
     float arrowLen = arrowLengthPx(halfWidthPx(edgeSelected())) / (u_viewport.y * 0.5) / zoom;
     // Bezier curves end at the target's center; loops on its circle already
-    float targetR = src == tgt ? 0.0 : nodeSize(tgt) * baseWidth;
+    float targetR = src == tgt ? 0.0 : nodeRadius(nodeSize(tgt));
     tTip = clamp(1.0 - targetR / speed, 0.0, 1.0);
     tBase = clamp(tTip - arrowLen / speed, 0.0, 1.0);
     tLine = tBase + (tTip - tBase) * 0.2;

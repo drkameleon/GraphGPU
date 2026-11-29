@@ -907,3 +907,19 @@ describe('InteractionController: dragging the selection', () => {
         expect(at(reused)).toEqual([5, 5]);
     });
 });
+
+// -----------------------------------------------------------
+// On-screen size limits
+// -----------------------------------------------------------
+
+describe('InteractionController: node size limits', () => {
+    it('picks tiny (zoomed-out) nodes within the minimum on-screen radius', () => {
+        camera.setZoom(0.001); // node a: 0.36 × 0.001 × 300 ≈ 0.1 px
+        const [x, y] = camera.worldToScreen(0, 0);
+        // (left: node b is just 0.3 px to the right)
+        expect(controls.hitTest(x - 3, y)).toBeNull();
+        controls.setNodeSizeLimits(4, 0);
+        expect(controls.hitTest(x - 3, y)).toBe(a);
+        expect(controls.hitTest(x - 6, y)).toBeNull(); // 4 px × 1.2 slack
+    });
+});

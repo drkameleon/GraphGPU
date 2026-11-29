@@ -376,7 +376,21 @@ export class InteractionController {
             this.gridScale = radiusScale;
         }
         const [wx, wy] = this.camera.screenToWorld(screenX, screenY);
-        return this.grid.query(wx, wy);
+        // Nodes are drawn within on-screen size limits: so are their hit circles
+        if (this.minNodeSize === 0 && this.maxNodeSize === 0) return this.grid.query(wx, wy);
+        const [, wy1] = this.camera.screenToWorld(screenX, screenY + 1);
+        const worldPerCss = Math.abs(wy1 - wy) * this.pixelScale() * 1.2;
+        return this.grid.query(wx, wy, this.minNodeSize * worldPerCss,
+            this.maxNodeSize > 0 ? this.maxNodeSize * worldPerCss : Infinity);
+    }
+
+    /** On-screen node radius limits, CSS px (0: none; must match the renderer's) */
+    private minNodeSize = 0;
+    private maxNodeSize = 0;
+
+    setNodeSizeLimits(min: number, max: number): void {
+        this.minNodeSize = Math.max(0, min);
+        this.maxNodeSize = Math.max(0, max);
     }
 
     /**

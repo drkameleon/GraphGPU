@@ -81,3 +81,20 @@ describe('NodeGrid', () => {
         expect(grid.query(0.2, 0.2)).toBe(b);
     });
 });
+
+describe('NodeGrid: radius limits', () => {
+    it('hits within the minimum radius, even for tiny nodes', () => {
+        const g = new Graph();
+        g.addNode({ tag: 'n', x: 0, y: 0, size: 1 });
+        g.addNode({ tag: 'n', x: 10, y: 0, size: 1 });
+        const grid = new NodeGrid();
+        grid.build(g, 0.01); // radius 0.01
+        expect(grid.query(0.5, 0)).toBeNull();
+        expect(grid.query(0.5, 0, 1)).toBe(0);
+        expect(grid.query(9.2, 0, 1)).toBe(1);
+        // ...and only up to the maximum
+        grid.build(g, 1); // radius 1
+        expect(grid.query(0.5, 0, 0, 0.4)).toBeNull();
+        expect(grid.query(0.3, 0, 0, 0.4)).toBe(0);
+    });
+});

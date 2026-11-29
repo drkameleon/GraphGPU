@@ -302,6 +302,31 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
     check('hover & highlight have no validation errors', err === null, err?.message);
 }
 
+// Zoomed far out, nodes stay visible dots (minNodeSize: 1.5 px radius)
+{
+    const camera = renderer.getCamera();
+    const before = camera.getState();
+    camera.setPosition(-0.6, 0.6);
+    camera.setZoom(0.01); // 0.06 world radius: 0.008 px, unclamped
+    renderer.renderFrame(56);
+    const dot = await readPixel(SIZE / 2, SIZE / 2);
+    renderer.setNodeSizeLimits(0, 0);
+    renderer.renderFrame(57);
+    const gone = await readPixel(SIZE / 2, SIZE / 2);
+    renderer.setNodeSizeLimits(1.5, 0);
+    check('zoomed out, nodes keep a minimum size', dot[0] > 100 && gone[0] < 60, `${fmt(dot)}; without the minimum ${fmt(gone)}`);
+    // ...and a maximum
+    camera.setZoom(50);
+    renderer.setNodeSizeLimits(1.5, 4);
+    renderer.renderFrame(58);
+    const near = await readPixel(SIZE / 2 + 2, SIZE / 2);
+    const far = await readPixel(SIZE / 2 + 8, SIZE / 2);
+    renderer.setNodeSizeLimits(1.5, 0);
+    check('maxNodeSize caps the on-screen size', near[0] > 100 && isBackground(far), `${fmt(near)} at 2px, ${fmt(far)} at 8px`);
+    camera.setPosition(before.x, before.y);
+    camera.setZoom(before.zoom);
+}
+
 // Hidden nodes aren't drawn (flags buffer), and come back
 {
     device.pushErrorScope('validation');

@@ -98,6 +98,8 @@ setTimeout(() => g.fitView(), 2000);
 new GraphGPU({
     canvas: string | HTMLCanvasElement,
     nodeSize?: number,          // default: 6
+    minNodeSize?: number,       // smallest on-screen radius, CSS px (default 1.5: zoomed out, nodes stay dots)
+    maxNodeSize?: number,       // largest on-screen radius, CSS px (default: none)
     edgeOpacity?: number,       // default: 0.12
     palette?: string | Palette, // default: 'default'
     background?: ColorInput,    // default: [0.02, 0.02, 0.04, 1]; alpha < 1 (or 'transparent') shows the page through
@@ -202,6 +204,7 @@ Camera moves take `{ animate: ms }` (or `true`: 400 ms) to get there smoothly (e
 | `setBackground(color)` | Change background color (any `ColorInput`; see-through with alpha < 1) |
 | `setNodeSize(size)` | Change node size at runtime |
 | `setEdgeOpacity(opacity)` | Change edge opacity at runtime |
+| `setNodeSizeLimits(min, max?)` | Keep nodes within these on-screen radii (CSS px, 0: none) |
 | `setEdgeWidth(px)` | Fixed edge width in CSS px (0: scale with node size) |
 | `setArrows(bool)` | Show/hide arrowheads at edge targets (tip on the target's circle) |
 | `setLabelsVisible(bool)` | Show or hide all labels (node + edge) |
