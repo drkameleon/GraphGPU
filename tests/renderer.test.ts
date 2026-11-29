@@ -807,6 +807,61 @@ describe('Renderer: pixel ratio', () => {
     });
 });
 
+describe('Renderer: stats', () => {
+    it('counts the nodes and edges in view', async () => {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        vi.spyOn(c, 'getBoundingClientRect').mockReturnValue({
+            left: 0, top: 0, right: 600, bottom: 600, width: 600, height: 600, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        installFakeWebGPU(c);
+        const h = new GraphGPU({ canvas: c, pixelRatio: 1, nodeSize: 1 });
+        // World [-1, 1] fills the view: 3 nodes inside, 2 far out
+        const ids = [[0, 0], [0.5, 0.5], [-0.9, 0.2], [5, 5], [7, -6]].map(([x, y]) => h.put('n', {}, { x, y }));
+        h.link(ids[0], 'e', ids[1]); // inside
+        h.link(ids[0], 'e', ids[3]); // crosses the border
+        h.link(ids[3], 'e', ids[4]); // outside
+        const frames: { visibleNodes: number; visibleEdges: number; nodeCount: number }[] = [];
+        h.on('render:frame', (e) => frames.push(e.target as typeof frames[number]));
+        await h.init();
+        await flushFrames(1);
+        expect(frames[0].nodeCount).toBe(5);
+        expect(frames[0].visibleNodes).toBe(3);
+        expect(frames[0].visibleEdges).toBe(2);
+
+        h.setView(5, 5, 4);
+        await flushFrames(1);
+        expect(frames[1].visibleNodes).toBe(1);
+        h.destroy();
+        c.remove();
+    });
+
+    it('reports GPU time where timestamp queries are supported', async () => {
+        const frames: { gpuTime?: number }[] = [];
+        g.on('render:frame', (e) => frames.push(e.target as typeof frames[number]));
+        await flushFrames(1);
+        expect(frames[0].gpuTime).toBeUndefined(); // the fake adapter has no timestamp-query
+
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        gpu.adapterFeatures = ['timestamp-query'];
+        const h = new GraphGPU({ canvas: c });
+        h.put('n');
+        const timed: { gpuTime?: number }[] = [];
+        h.on('render:frame', (e) => timed.push(e.target as typeof timed[number]));
+        await h.init();
+        await flushFrames(1);
+        h.requestRender();
+        await flushFrames(1);
+        // Read back in the background: the next frame has it
+        expect(timed[1].gpuTime).toBeCloseTo(2.5);
+        expect(gpu.errors).toEqual([]);
+        h.destroy();
+        c.remove();
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');

@@ -270,6 +270,7 @@ export class Renderer implements PositionTarget {
         this.resizeCanvas(true);
         this.createPipelines();
         this.allocateBuffers();
+        this.createTiming();
 
         this.initialized = true;
         this.invalidate();
@@ -297,6 +298,8 @@ export class Renderer implements PositionTarget {
             this.graph.trackPositionEdits(false);
         }
         this.msaaTexture = null;
+        this.timing = null;
+        this.gpuTime = undefined;
         this.gpuNodeCapacity = 0;
         this.gpuEdgeCapacity = 0;
         this.edgesUploaded = false;
@@ -407,6 +410,93 @@ export class Renderer implements PositionTarget {
         return this.alphaMode === 'premultiplied'
             ? { r: r * a, g: g * a, b: b * a, a }
             : { r, g, b, a: 1 };
+    }
+
+    // =========================================================
+    // GPU timing (timestamp queries)
+    // =========================================================
+    // The render pass writes a timestamp at its start and end; they
+    // are read back without waiting (one readback in flight at a
+    // time), so stats report the latest measured frame.
+
+    private timing: {
+        querySet: GPUQuerySet;
+        resolve: GPUBuffer;
+        read: GPUBuffer;
+        pending: boolean;
+    } | null = null;
+
+    /** GPU time of the latest measured frame, ms */
+    private gpuTime: number | undefined = undefined;
+
+    private createTiming(): void {
+        if (!this.device.features?.has('timestamp-query')) return;
+        this.timing = {
+            querySet: this.device.createQuerySet({ type: 'timestamp', count: 2 }),
+            resolve: this.device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+            read: this.device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }),
+            pending: false,
+        };
+    }
+
+    /** After the pass: resolve the timestamps, and copy them out unless a readback is in flight */
+    private resolveTiming(encoder: GPUCommandEncoder): boolean {
+        const t = this.timing;
+        if (!t) return false;
+        encoder.resolveQuerySet(t.querySet, 0, 2, t.resolve, 0);
+        if (t.pending) return false;
+        encoder.copyBufferToBuffer(t.resolve, 0, t.read, 0, 16);
+        return true;
+    }
+
+    private readTiming(): void {
+        const t = this.timing!;
+        t.pending = true;
+        t.read.mapAsync(GPUMapMode.READ).then(() => {
+            const [begin, end] = new BigUint64Array(t.read.getMappedRange());
+            // Some implementations write 0s (e.g. timing disabled): no measurement
+            if (end > begin) this.gpuTime = Number(end - begin) / 1e6;
+            t.read.unmap();
+            t.pending = false;
+        }, () => {
+            // Device lost or destroyed meanwhile
+        });
+    }
+
+    // =========================================================
+    // Visibility (for stats)
+    // =========================================================
+
+    /** Active nodes whose circle is (at least partly) in view */
+    private countVisibleNodes(): number {
+        const [x0, y1] = this.camera.screenToWorld(0, 0);
+        const [x1, y0] = this.camera.screenToWorld(this.canvas.width, this.canvas.height);
+        const g = this.graph, pos = g.positions, sizes = g.sizes;
+        const k = this.nodeScale * 0.01;
+        let count = 0;
+        for (let i = 0; i < g.nodeSlots; i++) {
+            const r = sizes[i] * k;
+            const x = pos[i * 2], y = pos[i * 2 + 1];
+            if (x + r < x0 || x - r > x1 || y + r < y0 || y - r > y1 || !g.isNodeActive(i)) continue;
+            count++;
+        }
+        return count;
+    }
+
+    /** Active edges whose bounding box is (at least partly) in view */
+    private countVisibleEdges(): number {
+        const [x0, y1] = this.camera.screenToWorld(0, 0);
+        const [x1, y0] = this.camera.screenToWorld(this.canvas.width, this.canvas.height);
+        const g = this.graph, pos = g.positions, idx = g.edgeIndices;
+        let count = 0;
+        for (let e = 0; e < g.edgeSlots; e++) {
+            const a = idx[e * 2], b = idx[e * 2 + 1];
+            const ax = pos[a * 2], ay = pos[a * 2 + 1], bx = pos[b * 2], by = pos[b * 2 + 1];
+            if (Math.max(ax, bx) < x0 || Math.min(ax, bx) > x1 || Math.max(ay, by) < y0 || Math.min(ay, by) > y1) continue;
+            if (!g.isEdgeActive(e) || !g.isNodeActive(a) || !g.isNodeActive(b)) continue;
+            count++;
+        }
+        return count;
     }
 
     /** Get the camera for external manipulation */
@@ -869,8 +959,12 @@ export class Renderer implements PositionTarget {
                     storeOp: 'store' as const,
                 };
 
+        const timing = this.timing;
         const pass = encoder.beginRenderPass({
             colorAttachments: [colorAttachment],
+            ...(timing && {
+                timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
+            }),
         });
 
         // Draw edges first (behind nodes) - 6 verts per quad, instanced
@@ -895,7 +989,9 @@ export class Renderer implements PositionTarget {
         }
 
         pass.end();
+        const timed = this.resolveTiming(encoder);
         this.device.queue.submit([encoder.finish()]);
+        if (timed) this.readTiming();
 
         // Render edges + labels on Canvas2D overlay
         if (this.labelsVisible) {
@@ -915,14 +1011,7 @@ export class Renderer implements PositionTarget {
             this.lastFpsTime = timestamp;
         }
 
-        const stats: RenderStats = {
-            fps: this.currentFps,
-            frameTime: performance.now() - startedAt,
-            nodeCount: this.graph.numNodes,
-            edgeCount: this.graph.numEdges,
-            visibleNodes: this.graph.numNodes,
-            visibleEdges,
-        };
+        const stats = this.frameStats(performance.now() - startedAt);
         this.onFrame?.(stats);
         return stats;
     }
@@ -1537,12 +1626,33 @@ export class Renderer implements PositionTarget {
         this.nodeUniformBuffer?.destroy();
         this.edgeUniformBuffer?.destroy();
         this.msaaTexture?.destroy();
+        this.timing?.querySet.destroy();
+        this.timing?.resolve.destroy();
+        this.timing?.read.destroy();
         const parent = this.labelCanvas?.parentElement;
         this.labelCanvas?.remove();
         // Leave the parent as we found it
         if (parent && this.parentPosition !== null) parent.style.position = this.parentPosition;
         this.parentPosition = null;
         this.device?.destroy();
+    }
+
+    /**
+     * This frame's stats. The in-view counts take a pass over all
+     * nodes/edges, so they're only counted if read (and only once).
+     */
+    private frameStats(frameTime: number): RenderStats {
+        let nodes = -1, edges = -1;
+        const self = this;
+        return {
+            fps: this.currentFps,
+            frameTime,
+            nodeCount: this.graph.numNodes,
+            edgeCount: this.graph.numEdges,
+            get visibleNodes() { return nodes >= 0 ? nodes : (nodes = self.countVisibleNodes()); },
+            get visibleEdges() { return edges >= 0 ? edges : (edges = self.countVisibleEdges()); },
+            gpuTime: this.gpuTime,
+        };
     }
 
     private emptyStats(): RenderStats {
@@ -1572,9 +1682,11 @@ function packColor(r: number, g: number, b: number, selected: boolean = false): 
  */
 async function requestDevice(adapter: GPUAdapter): Promise<GPUDevice> {
     const limits = requiredLimits(adapter);
-    if (Object.keys(limits).length > 0) {
+    // GPU frame timing (RenderStats.gpuTime), where supported
+    const features: GPUFeatureName[] = adapter.features?.has('timestamp-query') ? ['timestamp-query'] : [];
+    if (Object.keys(limits).length > 0 || features.length > 0) {
         try {
-            return await adapter.requestDevice({ requiredLimits: limits });
+            return await adapter.requestDevice({ requiredLimits: limits, requiredFeatures: features });
         } catch {
             // Fall through
         }

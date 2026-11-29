@@ -386,12 +386,21 @@ export interface GraphGPUError {
 // -----------------------------------------------------------
 
 export interface RenderStats {
+    /** Frames drawn per second (0 while idle: frames are drawn on demand) */
     fps: number;
+    /** CPU time spent preparing and submitting the frame, ms */
     frameTime: number;
     nodeCount: number;
     edgeCount: number;
-    visibleNodes: number;
-    visibleEdges: number;
+    /** Nodes in view (counted when first read: a pass over all nodes) */
+    readonly visibleNodes: number;
+    /** Edges in view, by bounding box (counted when first read: a pass over all edges) */
+    readonly visibleEdges: number;
+    /**
+     * GPU time of a recent frame's render pass, ms (where the GPU
+     * supports timestamp queries; measured in the background, so it
+     * lags a frame or so)
+     */
     gpuTime?: number;
 }
 
