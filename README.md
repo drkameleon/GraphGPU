@@ -256,6 +256,7 @@ Camera moves take `{ animate: ms }` (or `true`: 400 ms) to get there smoothly (e
 | `requestRender()` | Redraw after changes the library can't detect (e.g. editing raw buffers) |
 | `getFps()` | Frames drawn per second (0 while idle) |
 | `getBackend()` | `'webgpu'`, `'webgl'`, or `null` (before `init()`, or no way to draw) |
+| `toImage(opts?)` | The current view, labels included, as an image `Blob` (PNG by default): `{ scale, type, quality, labels, background }`, e.g. `await g.toImage({ scale: 2 })` |
 
 #### Interaction
 

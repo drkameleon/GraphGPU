@@ -534,6 +534,29 @@ export interface GraphGPUEvent<T = unknown> {
 export type GraphGPUEventHandler<T = unknown> = (event: GraphGPUEvent<T>) => void;
 
 // -----------------------------------------------------------
+// Image export
+// -----------------------------------------------------------
+
+export interface ImageOptions {
+    /**
+     * Resolution, as a multiple of the canvas's (default 1: as on
+     * screen). Capped at the largest size the backend can draw.
+     */
+    scale?: number;
+    /** Image format (default 'image/png') */
+    type?: string;
+    /** For lossy formats ('image/jpeg', 'image/webp'): 0-1 */
+    quality?: number;
+    /** Include the labels (default true) */
+    labels?: boolean;
+    /**
+     * Painted under the graph, e.g. for a see-through background
+     * (default: none, the image is as see-through as the canvas)
+     */
+    background?: ColorInput;
+}
+
+// -----------------------------------------------------------
 // Errors
 // -----------------------------------------------------------
 

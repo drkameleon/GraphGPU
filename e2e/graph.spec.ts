@@ -116,6 +116,45 @@ test.describe('rendering', () => {
         });
         expect(layout.b).toEqual(layout.a);
     });
+
+    test('exports the view as an image, labels included', async ({ page }) => {
+        await open(page);
+        const [rx, ry] = await nodeAt(page, 0);
+        const result = await page.evaluate(async ([rx, ry]) => {
+            const c = document.getElementById('c') as HTMLCanvasElement;
+            const r = c.getBoundingClientRect();
+            const read = async (options: Parameters<typeof window.g.toImage>[0]) => {
+                const blob = await window.g.toImage(options);
+                const bitmap = await createImageBitmap(blob);
+                const k = bitmap.width / r.width;
+                const copy = new OffscreenCanvas(bitmap.width, bitmap.height);
+                const ctx = copy.getContext('2d')!;
+                ctx.drawImage(bitmap, 0, 0);
+                const at = (x: number, y: number) =>
+                    [...ctx.getImageData(Math.round((x - r.left) * k), Math.round((y - r.top) * k), 1, 1).data.slice(0, 3)];
+                // Light pixels (label text) anywhere in the image
+                const all = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+                let light = 0;
+                for (let i = 0; i < all.length; i += 4) if (all[i] > 200 && all[i + 1] > 200 && all[i + 2] > 200) light++;
+                return { type: blob.type, w: bitmap.width, h: bitmap.height, red: at(rx, ry + 25), corner: at(5, 595), light: light / (k * k) };
+            };
+            const plain = await read(undefined);
+            const big = await read({ scale: 2 });
+            const bare = await read({ labels: false });
+            return { plain, big, bare, after: [c.width, c.height] };
+        }, [rx, ry] as const);
+        expect(result.plain).toMatchObject({ type: 'image/png', w: 800, h: 600, corner: [0, 0, 0] });
+        expect(result.plain.red[0]).toBeGreaterThan(180);
+        expect(result.plain.red[1]).toBeLessThan(80);
+        expect(result.big).toMatchObject({ w: 1600, h: 1200, corner: [0, 0, 0] });
+        expect(result.big.red[0]).toBeGreaterThan(180);
+        // Labels are drawn into the image, and only when asked
+        expect(result.plain.light).toBeGreaterThan(20);
+        expect(result.big.light).toBeGreaterThan(20);
+        expect(result.bare.light).toBeLessThan(result.plain.light / 4);
+        // The canvas is back to its size
+        expect(result.after).toEqual([800, 600]);
+    });
 });
 
 test.describe('interaction', () => {
