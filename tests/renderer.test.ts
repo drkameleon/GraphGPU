@@ -1143,8 +1143,9 @@ describe('Renderer: GPU labels', () => {
         gpu.draws = [];
         g.requestRender();
         await flushFrames(1);
-        // 10 labels "n0".."n9": 2 glyphs + an ellipsis each
-        expect(gpu.draws.at(-1)).toEqual([6, 30]);
+        // 9 edge labels "e" (1 glyph each, no ellipsis), then 10 node
+        // labels "n0".."n9" (2 glyphs + an ellipsis each) on top
+        expect(gpu.draws.slice(-2)).toEqual([[6, 9], [6, 30]]);
         expect(gpu.errors).toEqual([]);
     });
 
@@ -1160,6 +1161,16 @@ describe('Renderer: GPU labels', () => {
         await flushFrames(1);
         expect(build).toHaveBeenCalledOnce();
         expect(gpu.draws.at(-1)).toEqual([6, 31]);
+    });
+
+    it('edge labels: off with labels.edges false', async () => {
+        stubGlyphCanvas();
+        g.setLabelOptions({ gpu: true, edges: false });
+        await flushFrames(1);
+        gpu.draws = [];
+        g.requestRender();
+        await flushFrames(1);
+        expect(gpu.draws).toEqual([[6, 9], [6, 10], [6, 30]]); // edges, nodes, node labels
     });
 
     it('off (default): no label draws', async () => {

@@ -136,7 +136,7 @@ new GraphGPU({
         format?: (node) => string,     // label text (wins over property and style captions)
         minNodeRadius?: number, // smallest on-screen radius with a label (default 16 inside, 4 below)
         halo?: boolean | ColorInput,   // text outline for legibility (default: on below nodes)
-        gpu?: boolean,          // WebGPU: node labels drawn on the GPU (distance-field glyphs), no per-frame CPU work
+        gpu?: boolean,          // WebGPU: node & edge labels drawn on the GPU (distance-field glyphs), no per-frame CPU work
         edges?: false | { property?, color? }, // edge labels: off, or what / in which color (default: the tag)
     },
     renderer?: 'auto' | 'webgpu' | 'webgl', // default 'auto': WebGPU, else WebGL2

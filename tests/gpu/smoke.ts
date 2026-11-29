@@ -210,6 +210,19 @@ check('background stays empty', isBackground(empty), fmt(empty));
     const small = await at(0, 0);
     check('GPU label: none on small nodes', white(small), fmt(small));
 
+    // Edge labels: the a → b edge's "link" (4 glyphs: 14 px at the 7 px
+    // minimum font) centered 8 px above the line's middle, in the edge
+    // label color; only while some node is 16+ px (c, back to 38 px)
+    const edgeAt = (dx: number, dy: number) => readPixel(SIZE / 2 + dx, SIZE / 2 + dy);
+    const gray = (p: number[]) => p[0] > 90 && p[0] < 180 && p[2] > p[1];
+    const gated = await edgeAt(0, -8);
+    graph.setNodeSize(c, 30);
+    renderer.renderFrame(34);
+    const label = await edgeAt(0, -8), beyond = await edgeAt(10, -8), line = await edgeAt(0, 0);
+    check('GPU edge label: above the middle of its edge', gray(label) && isBackground(beyond) && line[1] > 150,
+        `${fmt(label)} / beyond ${fmt(beyond)} / line ${fmt(line)}`);
+    check('GPU edge label: none while every node is small', isBackground(gated), fmt(gated));
+
     await device.queue.onSubmittedWorkDone();
     const err = await device.popErrorScope();
     check('GPU labels have no validation errors', err === null, err?.message);
