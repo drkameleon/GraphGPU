@@ -471,6 +471,37 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
     graph.removeEdge(curved);
 }
 
+// GPU picking: exactly what's drawn
+{
+    device.pushErrorScope('validation');
+    const straight = graph.addEdge({ tag: 'link', source: a, target: b });
+    const back = graph.addEdge({ tag: 'link', source: b, target: a });   // curves up by 0.18
+    const loop = graph.addEdge({ tag: 'link', source: b, target: b });
+    graph.invalidateEdges();
+    renderer.renderFrame(70);
+    const at = (wx: number, wy: number) => renderer.pick(...toPixel(wx, wy));
+    const name = (hit: { type: string; slot: number } | null) => hit ? `${hit.type} ${hit.slot}` : 'nothing';
+    const hits = [
+        await at(-0.6, 0.6),          // node a
+        await at(0, 0.6),             // the straight edge
+        await at(0, 0.78),            // the curve's middle
+        await at(0, 0.69),            // between them
+        await at(0.6 + 0.0744 * Math.SQRT1_2 + 0.036 * Math.SQRT1_2, 0.6 + 0.0744 * Math.SQRT1_2 + 0.036 * Math.SQRT1_2), // the loop
+    ];
+    check('picks nodes and edges as drawn', name(hits[0]) === `node ${a}` && name(hits[1]) === `edge ${straight}` &&
+        name(hits[2]) === `edge ${back}` && hits[3] === null && name(hits[4]) === `edge ${loop}`,
+        hits.map(name).join(', '));
+    // Hidden things can't be picked
+    graph.setNodeHidden(a, true);
+    const hidden = await at(-0.6, 0.6);
+    graph.setNodeHidden(a, false);
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check("doesn't pick hidden nodes", hidden === null, name(hidden));
+    check('picking has no validation errors', err === null, err?.message);
+    for (const e of [straight, back, loop]) graph.removeEdge(e);
+}
+
 // Hidden nodes aren't drawn (flags buffer), and come back
 {
     device.pushErrorScope('validation');

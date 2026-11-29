@@ -146,6 +146,7 @@ export class InteractionController {
             highlightNeighbors: opts?.highlightNeighbors ?? false,
             keyboard: opts?.keyboard ?? true,
             ariaLabel: opts?.ariaLabel ?? 'Graph',
+            gpuPicking: opts?.gpuPicking ?? 'auto',
         };
 
         // Bind handlers
@@ -623,6 +624,7 @@ export class InteractionController {
 
     private onPointerMove(e: PointerEvent): void {
         const [sx, sy] = this.getCanvasCoords(e);
+        this.pointerOutside = false;
 
         if (this.pointers.has(e.pointerId)) {
             this.pointers.set(e.pointerId, { x: sx, y: sy });
@@ -642,6 +644,11 @@ export class InteractionController {
         if (this.drag.active && e.pointerId === this.drag.pointerId) {
             this.onDrag(sx, sy);
         } else if (!this.drag.active && this.opts.hover && e.pointerType !== 'touch') {
+            // Positions only current on the GPU (GPU layout): ask it
+            if (this.asyncPick && this.useAsyncPick?.()) {
+                this.hoverAsync(sx, sy, e);
+                return;
+            }
             const node = this.hitTest(sx, sy);
             this.updateHover(node);
             // Edges under nodes don't count
@@ -723,8 +730,13 @@ export class InteractionController {
         }
     }
 
+    /** The pointer left the canvas (pending GPU hovers are dropped) */
+    private pointerOutside = false;
+
     private onPointerLeave(e: PointerEvent): void {
         this.getCanvasCoords(e);
+        this.pointerOutside = true;
+        this.hoverPending = null;
         // Captured pointers keep reporting; only clear plain hover
         if (!this.drag.active && e.pointerType !== 'touch') {
             this.updateHover(null);
@@ -1044,6 +1056,42 @@ export class InteractionController {
         if (!this.longPress) return;
         clearTimeout(this.longPress.timer);
         this.longPress = null;
+    }
+
+    // =========================================================
+    // GPU picking (hover)
+    // =========================================================
+
+    /** Pick on the GPU (set by the owner): exactly what's drawn, from the GPU's positions */
+    asyncPick?: (x: number, y: number) => Promise<{ type: 'node' | 'edge'; slot: number } | null>;
+    /** Whether hover goes through asyncPick right now (e.g. while the GPU layout runs) */
+    useAsyncPick?: () => boolean;
+
+    /** The latest hover point waiting for a pick (one pick in flight at a time) */
+    private hoverPending: { sx: number; sy: number; event: PointerEvent; scale: number } | null = null;
+    private hoverPicking = false;
+
+    private hoverAsync(sx: number, sy: number, event: PointerEvent): void {
+        this.hoverPending = { sx, sy, event, scale: this.pointer?.scale ?? 1 };
+        if (this.hoverPicking) return;
+        this.hoverPicking = true;
+        void (async () => {
+            while (this.hoverPending) {
+                const point = this.hoverPending;
+                this.hoverPending = null;
+                const hit = await this.asyncPick!(point.sx, point.sy).catch(() => null);
+                // Moved on (a drag started, the pointer left): don't hover
+                if (this.drag.active || this.pointerOutside) continue;
+                this.pointer = point;
+                try {
+                    this.updateHover(hit?.type === 'node' && this.graph.isNodeVisible(hit.slot) ? hit.slot : null);
+                    this.updateEdgeHover(hit?.type === 'edge' && this.wantsEdgeHover() && this.graph.isEdgeActive(hit.slot) ? hit.slot : null);
+                } finally {
+                    this.pointer = null;
+                }
+            }
+            this.hoverPicking = false;
+        })();
     }
 
     // =========================================================

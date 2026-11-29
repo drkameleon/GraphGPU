@@ -1121,6 +1121,32 @@ describe('Renderer: culling', () => {
     });
 });
 
+describe('Renderer: GPU picking', () => {
+    it('renders ids around the point and reads one texel back', async () => {
+        await flushFrames(1);
+        const before = gpu.renderPasses;
+        expect(await g.pickAt(100, 100)).toBeNull(); // (the fake target holds nothing)
+        expect(gpu.renderPasses).toBe(before + 1);
+        expect(gpu.errors).toEqual([]);
+    });
+
+    it('hovers through it while the GPU layout runs', async () => {
+        await flushFrames(1);
+        const r = (g as unknown as { renderer: { pick: (x: number, y: number) => Promise<unknown> } }).renderer;
+        const pick = vi.spyOn(r, 'pick').mockResolvedValue({ type: 'node', slot: 4 });
+        const hovers: { id: number; x?: number }[] = [];
+        g.on('node:hover', (e) => hovers.push({ id: (e.target as { id: number }).id, x: e.x }));
+        canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: 10, clientY: 10, pointerType: 'mouse' }));
+        expect(pick).not.toHaveBeenCalled(); // no GPU layout: CPU picking
+        await g.startGPULayout({ maxIterations: 1000 });
+        canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: 20, clientY: 30, pointerType: 'mouse' }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(pick).toHaveBeenCalledWith(20, 30);
+        expect(hovers).toEqual([{ id: 4, x: 20 }]);
+        g.stopLayout();
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');
