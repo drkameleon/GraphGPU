@@ -510,7 +510,7 @@ export class Graph {
     /** Get a node view (allocates - use sparingly in hot paths) */
     getNode(id: NodeId): Node | null {
         if (id < 0 || id >= this.nodeCount || this.nodeTags[id] === undefined) return null;
-        return {
+        const node: Node = {
             id: this.nodeHandle(id),
             key: this.nodeKeys[id],
             tag: this.nodeTags[id],
@@ -522,8 +522,9 @@ export class Graph {
             b: this.colors[id * 4 + 2],
             a: this.colors[id * 4 + 3],
             properties: this.nodeProperties[id],
-            ...this.getNodeStyle(id),
         };
+        // (only when styles exist at all: this is a hot path)
+        return this.nodeShapes ? Object.assign(node, this.getNodeStyle(id)) : node;
     }
 
     // --- Node styles ---
