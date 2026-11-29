@@ -33,7 +33,7 @@ const webgpuArgs = [
         : []),
 ];
 
-export default defineConfig({
+export default defineConfig<{ backend: 'webgpu' | 'webgl' }>({
     testDir: '.',
     outputDir: 'test-results',
     timeout: 30_000,
