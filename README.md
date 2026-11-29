@@ -123,6 +123,7 @@ new GraphGPU({
         highlightNeighbors?,    // hover (or select) a node: it, its edges and neighbors stand out, the rest fades
         keyboard?,              // keyboard navigation (default: on, see below)
         ariaLabel?: string,     // the canvas's accessible name (default: 'Graph')
+        gpuPicking?: boolean | 'auto', // hover & box selection on the GPU (default 'auto': while the GPU layout runs)
     },
     labels?: {
         enabled?: boolean,      // default: true
@@ -230,6 +231,7 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 | `setView(x, y, zoom?, opts?)` / `getView()` / `resetView(opts?)` | Set / read / reset the camera |
 | `worldToScreen(x, y)` / `screenToWorld(x, y)` | Convert between world coordinates and CSS pixels from the canvas's top-left corner |
 | `getNodeScreenPosition(id)` | Where a node is on screen (CSS px), e.g. to anchor a tooltip or menu |
+| `pickAt(x, y)` | What's at a point (CSS px): `{ node }`, `{ edge }` or `null`; on WebGPU picked on the GPU, exactly as drawn |
 
 Camera moves take `{ animate: ms }` (or `true`: 400 ms) to get there smoothly (eased, zooming at a steady rate) instead of jumping, and return a promise that resolves on arrival: `await g.focusNode(result, 3, { animate: true })`. The user panning or zooming, or another camera move, stops them where they are.
 | `resetPositions()` | Randomize all node positions (seeded: reproducible) |
