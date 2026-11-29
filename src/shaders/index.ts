@@ -190,7 +190,7 @@ struct FrameUniforms {
   edgeWidth: f32,   // fixed width in device pixels, 0 = scale with nodes
   arrows: f32,      // 1 = arrowheads at the target end
   dim: f32,         // 1: something is highlighted, dim the rest
-  _pad3: f32,
+  pixelRatio: f32,  // device px per CSS px (edge widths are CSS px)
   minNodePx: f32,   // node on-screen radius limits, device px (0: none)
   maxNodePx: f32,
   _pad4: f32,
@@ -213,14 +213,25 @@ const DIM_OPACITY: f32 = ${DIM_OPACITY};
 fn edgeFlags(color: vec4f) -> u32 { return u32(round(color.a * 255.0)); }
 fn edgeSelected(color: vec4f) -> bool { return (edgeFlags(color) & EDGE_SELECTED) != 0u; }
 
+// The instance's style word (set by the entry points): width × 16
+// (CSS px, 0: default) | opacity byte << 16 (0: default) | dash << 24
+var<private> edgeStyle: u32;
+
+/** Its opacity: its own, or the default */
+fn baseOpacity() -> f32 {
+  let o = (edgeStyle >> 16u) & 0xFFu;
+  return select(frame.edgeOpacity, f32(o - 1u) / 254.0, o > 0u);
+}
+
 /** Selected: opaque; while something is highlighted: highlighted ones stand out, the rest fade */
 fn edgeAlpha(color: vec4f) -> f32 {
   let flags = edgeFlags(color);
   if ((flags & EDGE_SELECTED) != 0u) { return 1.0; }
+  let opacity = baseOpacity();
   if (frame.dim > 0.5) {
-    return select(frame.edgeOpacity * DIM_OPACITY, max(frame.edgeOpacity, 0.5), (flags & EDGE_HIGHLIGHTED) != 0u);
+    return select(opacity * DIM_OPACITY, max(opacity, 0.5), (flags & EDGE_HIGHLIGHTED) != 0u);
   }
-  return frame.edgeOpacity;
+  return opacity;
 }
 
 struct VSOut {
@@ -229,6 +240,8 @@ struct VSOut {
   @location(1) vEdge: f32,                            // signed distance from the center line, in pixels
   @location(2) color: vec3f,
   @location(3) @interpolate(flat) halfWidth: f32,     // line half-width, in pixels
+  @location(4) along: f32,                            // distance from the source, in pixels (dashes)
+  @location(5) @interpolate(flat) dash: u32,          // dash pattern (0: solid)
 };
 
 fn applyCamera(pos: vec2f) -> vec2f {
@@ -263,10 +276,12 @@ fn hidden(color: vec3f) -> VSOut {
   out.vEdge = 0.0;
   out.color = color;
   out.halfWidth = 0.0;
+  out.along = 0.0;
+  out.dash = 0u;
   return out;
 }
 
-/** Line half-width in pixels: node-scaled (at least 1.25px), or the fixed edgeWidth */
+/** Line half-width in pixels: its own width, the fixed edgeWidth, or node-scaled (at least 1.25px) */
 fn halfWidthPx(selected: bool) -> f32 {
   let cameraZoom = length(vec2f(frame.camera.col0.x, frame.camera.col0.y));
   let projectedNodeR = frame.nodeScale * 0.01 * cameraZoom;
@@ -274,6 +289,10 @@ fn halfWidthPx(selected: bool) -> f32 {
   var w = max(minWidth, projectedNodeR) * frame.viewport.y * 0.5;
   if (frame.edgeWidth > 0.0) {
     w = frame.edgeWidth * 0.5;
+  }
+  let own = edgeStyle & 0xFFFFu;
+  if (own > 0u) {
+    w = f32(own) / 16.0 * frame.pixelRatio * 0.5;
   }
   if (selected) {
     w = w * 2.0 + 1.0;
@@ -285,7 +304,7 @@ fn halfWidthPx(selected: bool) -> f32 {
  * The vertex at clip-space point p, offset sideways by s (-1, +1)
  * from the line along clip-space direction dir
  */
-fn lineVertex(p: vec2f, dir: vec2f, s: f32, color: vec4f) -> VSOut {
+fn lineVertex(p: vec2f, dir: vec2f, s: f32, color: vec4f, along: f32) -> VSOut {
   // Square screen space (aspect-corrected), for the perpendicular
   let aspect = frame.viewport.x / frame.viewport.y;
   let screenDir = vec2f(dir.x * aspect, dir.y);
@@ -308,6 +327,8 @@ fn lineVertex(p: vec2f, dir: vec2f, s: f32, color: vec4f) -> VSOut {
   out.vEdge = s * quadHalf;
   out.color = color.rgb;
   out.halfWidth = halfWidth;
+  out.along = along;
+  out.dash = (edgeStyle >> 24u) & 0xFu;
   return out;
 }
 
@@ -347,6 +368,8 @@ fn arrowVertex(base: vec2f, tip: vec2f, corner: u32, color: vec4f) -> VSOut {
   out.vEdge = 0.0;
   out.color = color.rgb;
   out.halfWidth = 1e4;
+  out.along = 0.0;
+  out.dash = 0u;  // arrowheads are solid
   return out;
 }
 
@@ -361,7 +384,9 @@ fn vs_edge(
   @builtin(vertex_index) vi: u32,
   @location(0) ends: vec2u,
   @location(1) packedColor: vec4f,
+  @location(2) style: u32,
 ) -> VSOut {
+  edgeStyle = style;
   let src = ends.x & ID_MASK;
   let lane = ends.x >> 26u;
   // Removed slot (alpha 0), or drawn by vs_curve
@@ -371,8 +396,10 @@ fn vs_edge(
 
   let srcProj = applyCamera(positions[src]);
   let tgtProj = applyCamera(positions[ends.y]);
+  let pxPerUnit = frame.viewport.y * 0.5;
   if (frame.arrows < 0.5) {
-    return lineVertex(mix(srcProj, tgtProj, ET[vi]), tgtProj - srcProj, ES[vi], packedColor);
+    let lengthPx = length(toSquare(tgtProj) - toSquare(srcProj)) * pxPerUnit;
+    return lineVertex(mix(srcProj, tgtProj, ET[vi]), tgtProj - srcProj, ES[vi], packedColor, ET[vi] * lengthPx);
   }
 
   // Arrowhead: tip on the target's circle, the line ending under it
@@ -391,8 +418,9 @@ fn vs_edge(
   if (vi >= 6u) {
     return arrowVertex(fromSquare(base), fromSquare(tip), vi - 6u, packedColor);
   }
-  let lineEnd = fromSquare(base + fwd * arrowLen * 0.2);
-  return lineVertex(mix(srcProj, lineEnd, ET[vi]), tgtProj - srcProj, ES[vi], packedColor);
+  let lineEnd = base + fwd * arrowLen * 0.2;
+  let lengthPx = length(lineEnd - ss) * pxPerUnit;
+  return lineVertex(mix(srcProj, fromSquare(lineEnd), ET[vi]), tgtProj - srcProj, ES[vi], packedColor, ET[vi] * lengthPx);
 }
 
 @vertex
@@ -400,7 +428,9 @@ fn vs_curve(
   @builtin(vertex_index) vi: u32,
   @location(0) ends: vec2u,
   @location(1) packedColor: vec4f,
+  @location(2) style: u32,
 ) -> VSOut {
+  edgeStyle = style;
   if (packedColor.a == 0.0) {
     return hidden(packedColor.rgb);
   }
@@ -438,7 +468,14 @@ fn vs_curve(
   let corner = vi % 6u;
   let t = (f32(vi / 6u) + ET[corner]) / f32(CURVE_SEGMENTS) * tLine;
   let c = curveAt(src, tgt, lane, t);
-  return lineVertex(applyCamera(c.pos), cameraDir(c.dir), ES[corner], packedColor);
+  // Distance along it, for dashes: the speed at its middle (close
+  // enough to the average) × t
+  var along = 0.0;
+  if ((style >> 24u) != 0u) {
+    let speed = length(toSquare(cameraDir(curveAt(src, tgt, lane, 0.5).dir))) * frame.viewport.y * 0.5;
+    along = t * speed;
+  }
+  return lineVertex(applyCamera(c.pos), cameraDir(c.dir), ES[corner], packedColor, along);
 }
 
 /** Point and tangent at t along a curved edge or self-loop (world space) */
@@ -450,12 +487,36 @@ fn curveAt(src: u32, tgt: u32, lane: u32, t: f32) -> CurvePoint {
   return bezierAt(positions[src], positions[tgt], src, tgt, lane, t);
 }
 
+/**
+ * How much of a dash covers a point "along" px down the line (0-1,
+ * with a 1px ramp at dash ends); patterns are in units of the width
+ */
+fn dashCoverage(dash: u32, along: f32, halfWidth: f32) -> f32 {
+  let u = max(halfWidth * 2.0, 2.0);
+  var period = 5.0 * u;           // dashed: 3 on, 2 off
+  var on = vec4f(0.0, 3.0 * u, 0.0, 0.0);
+  if (dash == 2u) {               // dotted: 1 on, 1.5 off
+    period = 2.5 * u;
+    on = vec4f(0.0, u, 0.0, 0.0);
+  } else if (dash == 3u) {        // dash-dot: 3 on, 1.5 off, 1 on, 1.5 off
+    period = 7.0 * u;
+    on = vec4f(0.0, 3.0 * u, 4.5 * u, 5.5 * u);
+  }
+  let x = along - floor(along / period) * period;
+  let a = clamp(min(x - on.x, on.y - x) + 0.5, 0.0, 1.0);
+  let b = select(0.0, clamp(min(x - on.z, on.w - x) + 0.5, 0.0, 1.0), on.w > 0.0);
+  return max(a, b);
+}
+
 @fragment
 fn fs_edge(in: VSOut) -> @location(0) vec4f {
   // Coverage of this pixel by the line, with a 1px ramp at its border.
   // Measured in pixels, so thin lines keep the same brightness wherever
   // they fall relative to the pixel grid (no shimmering while moving).
-  let coverage = clamp(in.halfWidth + 0.5 - abs(in.vEdge), 0.0, 1.0);
+  var coverage = clamp(in.halfWidth + 0.5 - abs(in.vEdge), 0.0, 1.0);
+  if (in.dash != 0u) {
+    coverage = coverage * dashCoverage(in.dash, in.along, in.halfWidth);
+  }
   return vec4f(in.color, in.alpha * coverage);
 }
 `;

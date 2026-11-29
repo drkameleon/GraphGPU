@@ -923,3 +923,14 @@ describe('InteractionController: node size limits', () => {
         expect(controls.hitTest(x - 6, y)).toBeNull(); // 4 px × 1.2 slack
     });
 });
+
+describe('InteractionController: edge widths', () => {
+    it('picks an edge within its own width', () => {
+        const e = graph.addEdge({ tag: 'e', source: a, target: b });
+        // Default: ~1.8 world-px (node-scaled) + 3 px slack around (550, 300)
+        expect(controls.hitTestEdge(550, 300 + 30)).toBeNull();
+        graph.setEdgeStyle(e, { width: 60 }); // 30 px each side
+        expect(controls.hitTestEdge(550, 300 + 30)).toBe(e);
+        expect(controls.hitTestEdge(550, 300 + 40)).toBeNull();
+    });
+});

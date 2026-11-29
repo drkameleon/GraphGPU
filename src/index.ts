@@ -6,7 +6,7 @@ import type {
     GraphGPUOptions, NodeId, EdgeId, NodeRef, EdgeRef,
     Node, Edge,
     GraphGPUEventType, GraphGPUEventHandler,
-    CameraState, Palette, LayoutOptions, ColorInput,
+    CameraState, Palette, LayoutOptions, ColorInput, EdgeDash, EdgeStyle,
 } from './types';
 import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
@@ -88,6 +88,10 @@ export interface EdgeUpdate {
     /** null goes back to the tag color */
     color?: ColorInput | null;
     weight?: number;
+    /** Its own line width (CSS px), opacity (0-1) and dash pattern; null: back to the defaults */
+    width?: number | null;
+    opacity?: number | null;
+    dash?: EdgeDash | null;
 }
 
 export class GraphGPU {
@@ -479,7 +483,7 @@ export class GraphGPU {
         tag: string,
         target: NodeRef | NodeRef[],
         properties?: Record<string, unknown>,
-        opts?: { key?: string; weight?: number },
+        opts?: { key?: string; weight?: number } & EdgeStyle,
     ): EdgeId[] {
         // All or nothing: don't leave half a batch behind on a bad id
         const slotOf = (id: NodeRef): number => {
@@ -503,6 +507,9 @@ export class GraphGPU {
                     properties,
                     key: opts?.key,
                     weight: opts?.weight,
+                    width: opts?.width,
+                    opacity: opts?.opacity,
+                    dash: opts?.dash,
                 })));
                 if (this.fresh.size > 0) this.attach(src, tgt);
             }
@@ -597,6 +604,9 @@ export class GraphGPU {
             graph.setEdgeColor(slot, changes.color === null ? null : parseColor(changes.color));
         }
         if (changes.weight !== undefined) graph.setEdgeWeight(slot, changes.weight);
+        if (changes.width !== undefined || changes.opacity !== undefined || changes.dash !== undefined) {
+            graph.setEdgeStyle(slot, { width: changes.width, opacity: changes.opacity, dash: changes.dash });
+        }
         return true;
     }
 

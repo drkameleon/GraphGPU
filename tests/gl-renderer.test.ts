@@ -135,7 +135,7 @@ describe('GLRenderer: uploads', () => {
         const g = await ready();
         g.link(0, 'e', 5);
         await flushFrames(1);
-        expect(gl.bufferWrites).toEqual([12]);
+        expect(gl.bufferWrites).toEqual([16]);
         gl.bufferWrites = [];
         g.selectEdges(g.getGraph().edgeHandle(2));
         await flushFrames(1);

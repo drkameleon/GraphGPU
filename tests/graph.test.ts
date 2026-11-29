@@ -889,3 +889,45 @@ describe('Graph: visibility', () => {
         expect(g.hasHidden).toBe(false);
     });
 });
+
+describe('Graph: edge styles', () => {
+    function pair() {
+        const g = new Graph();
+        const a = g.addNode({ tag: 'n' }), b = g.addNode({ tag: 'n' });
+        return { g, a, b };
+    }
+
+    it('packs width, opacity and dash, and reads them back', () => {
+        const { g, a, b } = pair();
+        const e = g.addEdge({ tag: 'e', source: a, target: b, width: 2.5, opacity: 0.4, dash: 'dotted' });
+        expect(g.getEdgeStyle(e)).toEqual({ width: 2.5, opacity: expect.closeTo(0.4, 2), dash: 'dotted' });
+        expect(g.edgeStyleWord(e)).toBe((40 | (Math.round(0.4 * 254 + 1) << 16) | (2 << 24)) >>> 0);
+        expect(g.getEdge(e)).toMatchObject({ width: 2.5, dash: 'dotted' });
+    });
+
+    it('changes parts of it, and null goes back to the default', () => {
+        const { g, a, b } = pair();
+        const e = g.addEdge({ tag: 'e', source: a, target: b });
+        expect(g.getEdgeStyle(e)).toEqual({});
+        g.takeEdgeEdits();
+        g.setEdgeStyle(e, { width: 3 });
+        g.setEdgeStyle(e, { dash: 'dashed' });
+        expect(g.getEdgeStyle(e)).toEqual({ width: 3, dash: 'dashed' });
+        expect(g.takeEdgeEdits()).toEqual([e]);
+        g.setEdgeStyle(e, { width: null, dash: null });
+        expect(g.getEdgeStyle(e)).toEqual({});
+        expect(g.maxEdgeWidth).toBe(3); // an upper bound
+    });
+
+    it("doesn't pass a style on to the next edge in a slot, and costs nothing until used", () => {
+        const { g, a, b } = pair();
+        const plain = g.addEdge({ tag: 'e', source: a, target: b });
+        expect(g.hasEdgeWidths).toBe(false);
+        const e = g.addEdge({ tag: 'e', source: a, target: b, width: 4 });
+        g.removeEdge(e);
+        const again = g.addEdge({ tag: 'e', source: a, target: b });
+        expect(again).toBe(e);
+        expect(g.getEdgeStyle(again)).toEqual({});
+        expect(g.edgeStyleWord(plain)).toBe(0);
+    });
+});

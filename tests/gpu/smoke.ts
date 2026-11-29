@@ -239,6 +239,44 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
 }
 
 // -----------------------------------------------------------
+// Edge styles: own width, opacity, dashes
+// -----------------------------------------------------------
+
+{
+    device.pushErrorScope('validation');
+    const styled = graph.addEdge({ tag: 'link', source: a, target: b, width: 10 });
+    graph.edgeColors.set([0, 1, 0], styled * 3);
+    graph.invalidateEdges();
+    renderer.renderFrame(45);
+    const [x, y] = toPixel(0, 0.6);
+    const thick = async () => {
+        let t = 0;
+        for (let dy = -10; dy <= 10; dy++) if ((await readPixel(x, y + dy))[1] > 128) t++;
+        return t;
+    };
+    const width = await thick();
+    check('edges take their own width', width >= 9 && width <= 11, `${width}px`);
+
+    graph.setEdgeStyle(styled, { opacity: 0.5 });
+    renderer.renderFrame(45);
+    const half = await readPixel(x, y);
+    check('edges take their own opacity', half[1] > 100 && half[1] < 160, fmt(half));
+
+    // Dashed: along the line, some pixels on, some off (10px wide → 20px dashes, 10 off... ×2 u)
+    graph.setEdgeStyle(styled, { opacity: 1, dash: 'dashed' });
+    renderer.renderFrame(45);
+    let on = 0, off = 0;
+    for (let px = x - 60; px < x + 60; px++) {
+        if ((await readPixel(px, y))[1] > 128) on++; else off++;
+    }
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('dashed edges have gaps', on > 50 && off > 30, `${on} on, ${off} off over 120px`);
+    check('edge styles have no validation errors', err === null, err?.message);
+    graph.removeEdge(styled);
+}
+
+// -----------------------------------------------------------
 // Parallel edges curve apart, self-loops loop
 // -----------------------------------------------------------
 

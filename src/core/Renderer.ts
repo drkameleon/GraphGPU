@@ -12,7 +12,7 @@ import type { PositionTarget } from '../layout/GPUForceLayout';
 import { NODE_SHADER, EDGE_SHADER } from '../shaders';
 import { CURVE_SEGMENTS } from './EdgeCurves';
 import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits';
-import { BaseRenderer, NODE_UNIFORM_SIZE, EDGE_UNIFORM_SIZE } from './BaseRenderer';
+import { BaseRenderer, NODE_UNIFORM_SIZE, EDGE_UNIFORM_SIZE, EDGE_WORDS, EDGE_BYTES } from './BaseRenderer';
 
 /** Waits between attempts to get a new device after a device loss, ms */
 const RECOVERY_DELAYS = [0, 250, 1000, 4000];
@@ -152,9 +152,9 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         return Math.min(Math.floor(this.limits.maxBufferSize / 16), Math.floor(this.limits.maxStorageBufferBindingSize / 8));
     }
 
-    /** Most edge slots the edge buffer can hold (12 B per edge) */
+    /** Most edge slots the edge buffer can hold (16 B per edge) */
     protected maxEdgeSlots(): number {
-        return Math.floor(this.limits.maxBufferSize / 12);
+        return Math.floor(this.limits.maxBufferSize / EDGE_BYTES);
     }
 
     protected limitDescription(what: 'nodes' | 'edges'): string {
@@ -380,11 +380,12 @@ export class Renderer extends BaseRenderer implements PositionTarget {
                 buffers: [{
                     // Per-instance: endpoints (2 × u32, lane in the source's top bits)
                     // + color (rgba8, a = 0 → hidden)
-                    arrayStride: 12,
+                    arrayStride: EDGE_BYTES,
                     stepMode: 'instance',
                     attributes: [
                         { shaderLocation: 0, offset: 0, format: 'uint32x2' },   // src | lane, tgt
                         { shaderLocation: 1, offset: 8, format: 'unorm8x4' },   // color
+                        { shaderLocation: 2, offset: 12, format: 'uint32' },    // style
                     ],
                 }],
             },
@@ -475,7 +476,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     protected allocEdgeBuffer(cap: number): void {
         this.gpuEdges?.destroy();
         this.gpuEdges = this.createBuffer({
-            size: cap * 3 * 4, // src, tgt, packed color
+            size: cap * EDGE_BYTES, // src, tgt, packed color, style
             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
         }, `the edge buffer for ${cap} edges`);
     }
@@ -483,7 +484,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     protected allocCurveBuffer(cap: number): void {
         this.gpuCurves?.destroy();
         this.gpuCurves = this.createBuffer({
-            size: cap * 12,
+            size: cap * EDGE_BYTES,
             usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
         }, `the curved-edge buffer for ${cap} edges`);
     }
@@ -509,19 +510,19 @@ export class Renderer extends BaseRenderer implements PositionTarget {
     }
 
     protected writeEdges(first: number, count: number): void {
-        this.device.queue.writeBuffer(this.gpuEdges, first * 12, this.edgeData.buffer, first * 12, count * 12);
+        this.device.queue.writeBuffer(this.gpuEdges, first * EDGE_BYTES, this.edgeData.buffer, first * EDGE_BYTES, count * EDGE_BYTES);
     }
 
     protected writeCurves(first: number, count: number): void {
-        this.device.queue.writeBuffer(this.gpuCurves!, first * 12, this.curveData.buffer, first * 12, count * 12);
+        this.device.queue.writeBuffer(this.gpuCurves!, first * EDGE_BYTES, this.curveData.buffer, first * EDGE_BYTES, count * EDGE_BYTES);
     }
 
     protected writeEdgeColor(slot: number): void {
-        this.device.queue.writeBuffer(this.gpuEdges, slot * 12 + 8, this.edgeData.buffer as ArrayBuffer, (slot * 3 + 2) * 4, 4);
+        this.device.queue.writeBuffer(this.gpuEdges, slot * EDGE_BYTES + 8, this.edgeData.buffer as ArrayBuffer, (slot * EDGE_WORDS + 2) * 4, 4);
     }
 
     protected writeCurveColor(k: number): void {
-        this.device.queue.writeBuffer(this.gpuCurves!, k * 12 + 8, this.curveData.buffer as ArrayBuffer, (k * 3 + 2) * 4, 4);
+        this.device.queue.writeBuffer(this.gpuCurves!, k * EDGE_BYTES + 8, this.curveData.buffer as ArrayBuffer, (k * EDGE_WORDS + 2) * 4, 4);
     }
 
     // =========================================================
