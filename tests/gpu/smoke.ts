@@ -283,6 +283,21 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
     check('removed curves are not drawn', isBackground(curveGone), fmt(curveGone));
 }
 
+// Hidden nodes aren't drawn (flags buffer), and come back
+{
+    device.pushErrorScope('validation');
+    graph.setNodeHidden(a, true);
+    renderer.renderFrame(54);
+    const hidden = await sample(-0.6, 0.6);
+    graph.setNodeHidden(a, false);
+    renderer.renderFrame(55);
+    const shown = await sample(-0.6, 0.6);
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('hidden nodes are not drawn', isBackground(hidden) && shown[0] > 150, `${fmt(hidden)} → ${fmt(shown)}`);
+    check('node flags have no validation errors', err === null, err?.message);
+}
+
 device.pushErrorScope('validation');
 for (let i = 0; i < 5000; i++) graph.addNode({ tag: 't', x: Math.random() * 2 - 1, y: Math.random() * 2 - 1 });
 for (let i = 0; i < 10000; i++) {

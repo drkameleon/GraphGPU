@@ -209,7 +209,9 @@ describe('GraphGPU: layout lifecycle', () => {
 });
 
 describe('GraphGPU: selection', () => {
-    const selectionData = () => (g as unknown as { renderer: { selectionData: Float32Array } }).renderer.selectionData;
+    /** Per node: 1 if drawn selected (the renderer's NODE_SELECTED flag) */
+    const selectionData = () => Array.from(
+        (g as unknown as { renderer: { nodeFlags: Uint32Array } }).renderer.nodeFlags, (f) => f & 1);
 
     it('selects nodes from code, replacing the selection', () => {
         const log: string[] = [];
@@ -940,5 +942,52 @@ describe('GraphGPU: screen positions', () => {
         g.unput(id);
         expect(g.getNodeScreenPosition(id)).toBeNull();
         expect(g.getNodeScreenPosition('nope')).toBeNull();
+    });
+});
+
+describe('GraphGPU: visibility', () => {
+    it('filters nodes and edges by predicate, and shows them all again', () => {
+        // 20 nodes in a chain; hide the odd ones, keep edges tagged 'e' only
+        g.link(0, 'other', 2);
+        g.filter((n) => n.id % 2 === 0, (e) => e.tag === 'e');
+        expect(g.isVisible(1)).toBe(false);
+        expect(g.isVisible(2)).toBe(true);
+        expect(g.isEdgeVisible(0)).toBe(false); // 0 → 1: 1 is hidden
+        expect(g.isEdgeVisible(19)).toBe(false); // 'other': filtered out itself
+        g.showAll();
+        expect(g.isVisible(1) && g.isEdgeVisible(0) && g.isEdgeVisible(19)).toBe(true);
+        expect(g.isVisible(999)).toBe(false);
+    });
+
+    it('hides by id or key', () => {
+        const k = g.put('n', { name: 'keyed' }, { key: 'n:1' });
+        g.setVisible(['n:1', 0], false);
+        expect(g.isVisible(k)).toBe(false);
+        expect(g.isVisible(0)).toBe(false);
+        g.setVisible('n:1', true);
+        expect(g.isVisible('n:1')).toBe(true);
+    });
+
+    it('fits the view to the visible nodes', () => {
+        const far = g.put('n', { name: 'far' }, { x: 100, y: 100 });
+        g.fitView();
+        const wide = g.getView().zoom;
+        g.setVisible(far, false);
+        g.fitView();
+        expect(g.getView().zoom).toBeGreaterThan(wide * 10);
+        // ...unless asked for explicitly
+        g.fitView(0.1, [far]);
+        expect(g.getView().x).toBeCloseTo(100);
+    });
+
+    it("doesn't pick hidden nodes", () => {
+        const controls = (g as unknown as { controls: { hitTest(x: number, y: number): number | null } }).controls;
+        const camera = (g as unknown as { camera: { worldToScreen(x: number, y: number): [number, number] } }).camera;
+        const id = g.put('n', { name: 'alone' }, { x: 50, y: 50 });
+        g.setView(50, 50, 1);
+        const [sx, sy] = camera.worldToScreen(50, 50);
+        expect(controls.hitTest(sx, sy)).toBe(id);
+        g.setVisible(id, false);
+        expect(controls.hitTest(sx, sy)).toBeNull();
     });
 });

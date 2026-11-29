@@ -831,3 +831,61 @@ describe('Graph: edge lanes (parallel edges, self-loops)', () => {
         expect(new Set(lanes.slice(32))).toEqual(new Set([31]));
     });
 });
+
+describe('Graph: visibility', () => {
+    it('hides nodes, and with them their edges', () => {
+        const g = new Graph();
+        const [a, b, c] = [0, 1, 2].map(() => g.addNode({ tag: 'n' }));
+        const ab = g.addEdge({ tag: 'e', source: a, target: b });
+        const bc = g.addEdge({ tag: 'e', source: b, target: c });
+        const v = g.visibilityVersion;
+        g.setNodeHidden(a, true);
+        expect(g.visibilityVersion).toBeGreaterThan(v);
+        expect([g.isNodeVisible(a), g.isNodeVisible(b)]).toEqual([false, true]);
+        expect([g.isEdgeVisible(ab), g.isEdgeVisible(bc)]).toEqual([false, true]);
+        expect(g.isEdgeHidden(ab)).toBe(false); // hidden through its node only
+        g.setEdgeHidden(bc, true);
+        expect(g.isEdgeVisible(bc)).toBe(false);
+        g.setNodeHidden(a, false);
+        g.setEdgeHidden(bc, false);
+        expect(g.hasHidden).toBe(false);
+        expect([g.isEdgeVisible(ab), g.isEdgeVisible(bc)]).toEqual([true, true]);
+    });
+
+    it('marks the edges of a hidden node for re-upload', () => {
+        const g = new Graph();
+        const [a, b, c] = [0, 1, 2].map(() => g.addNode({ tag: 'n' }));
+        const ab = g.addEdge({ tag: 'e', source: a, target: b });
+        g.addEdge({ tag: 'e', source: b, target: c });
+        g.takeEdgeEdits();
+        g.setNodeHidden(a, true);
+        expect(g.takeEdgeEdits()).toEqual([ab]);
+    });
+
+    it("doesn't pass hidden state on to the next node or edge in a slot", () => {
+        const g = new Graph();
+        const a = g.addNode({ tag: 'n' });
+        const b = g.addNode({ tag: 'n' });
+        const e = g.addEdge({ tag: 'e', source: a, target: b });
+        g.setNodeHidden(a, true);
+        g.setEdgeHidden(e, true);
+        g.removeNode(a); // its edge goes too
+        expect(g.hasHidden).toBe(false);
+        const a2 = g.addNode({ tag: 'n' });
+        expect(a2).toBe(a);
+        expect(g.isNodeVisible(a2)).toBe(true);
+        g.setNodeHidden(b, true);
+        g.clear();
+        expect(g.hasHidden).toBe(false);
+        expect(g.isNodeVisible(g.addNode({ tag: 'n' }))).toBe(true);
+    });
+
+    it('ignores removed nodes and edges', () => {
+        const g = new Graph();
+        const a = g.addNode({ tag: 'n' });
+        g.removeNode(a);
+        g.setNodeHidden(a, true);
+        g.setEdgeHidden(7, true);
+        expect(g.hasHidden).toBe(false);
+    });
+});
