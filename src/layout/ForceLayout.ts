@@ -17,7 +17,7 @@
 import type { LayoutOptions } from '../types';
 import type { Graph } from '../core/Graph';
 import { QuadTree, coincidentDirection } from './QuadTree';
-import { resolveLayoutOptions, springFactor } from './options';
+import { resolveLayoutOptions, springFactor, degreeMass, baseMass } from './options';
 
 export interface ForceLayoutConfig {
     // ── Repulsion (gravitational) ──
@@ -28,6 +28,8 @@ export interface ForceLayoutConfig {
     springLength: number;          // rest length of edge springs (vis.js: 95)
     springConstant: number;        // spring stiffness (vis.js: 0.04)
     edgeWeightInfluence: number;   // stiffness × weight^influence (0 = ignore weights)
+    // ── Mass ──
+    degreeMass: boolean;           // mass = 1 + degree (hubs push harder, move slower)
     // ── Central gravity ──
     centralGravity: number;        // pull toward origin (vis.js: 0.3)
     // ── Integration ──
@@ -50,6 +52,7 @@ const DEFAULTS: ForceLayoutConfig = {
     springLength: 0.2,             // short rest length → compact clusters
     springConstant: 0.06,          // moderate spring stiffness
     edgeWeightInfluence: 1,        // stiffness proportional to edge weight
+    degreeMass: true,              // spreads out hubs' neighborhoods
     centralGravity: 0.012,         // strong pull → keeps graph centered and compact
     damping: 0.18,                 // higher damping → smooth elastic settling
     timestep: 0.35,                // smaller steps → stable integration
@@ -117,8 +120,10 @@ export class ForceLayout {
     private config: ForceLayoutConfig;
     // Per-node: vx, vy (interleaved)
     private velocities: Float32Array;
-    // Per-node: fx, fy (interleaved, reset each tick)
+    // Per-node: fx, fy (interleaved, reset each tick); per unit mass
     private forces: Float32Array;
+    // Per-node mass (degreeMass), recomputed each tick
+    private masses: Float32Array = new Float32Array(0);
     private running: boolean = false;
     private iteration: number = 0;
     private calmTicks: number = 0;
@@ -151,6 +156,7 @@ export class ForceLayout {
             springLength: opts?.springLength ?? DEFAULTS.springLength,
             springConstant: opts?.springConstant ?? DEFAULTS.springConstant,
             edgeWeightInfluence: opts?.edgeWeightInfluence ?? DEFAULTS.edgeWeightInfluence,
+            degreeMass: opts?.degreeMass ?? DEFAULTS.degreeMass,
             centralGravity: opts?.centralGravity ?? DEFAULTS.centralGravity,
             damping: opts?.damping ?? DEFAULTS.damping,
             timestep: opts?.timestep ?? DEFAULTS.timestep,
@@ -366,15 +372,20 @@ export class ForceLayout {
         // Reset forces
         forces.fill(0);
 
+        // Masses (null: all 1). Forces are accumulated per unit mass
+        // (accelerations): F/m for springs, and repulsion from j pulls
+        // with j's mass (F = G·mi·mj/d², a = F/mi)
+        const masses = cfg.degreeMass ? this.computeMasses(n, sizes, edgeIdx, edgeCount) : null;
+
         // ── 1. Node-node repulsion ──
         const G = cfg.gravitationalConstant;
         if (G !== 0) {
             if (cfg.barnesHutTheta > 0) {
                 // Barnes-Hut: O(n log n)
-                this.repulsionBarnesHut(n, pos, sizes, forces, G, cfg.barnesHutTheta);
+                this.repulsionBarnesHut(n, pos, sizes, forces, G, cfg.barnesHutTheta, masses);
             } else {
                 // Brute-force: O(n²)
-                this.repulsionBruteForce(n, pos, sizes, forces, G);
+                this.repulsionBruteForce(n, pos, sizes, forces, G, masses);
             }
         }
 
@@ -407,10 +418,18 @@ export class ForceLayout {
             const fx = dx * springForce;
             const fy = dy * springForce;
 
-            forces[sx] += fx;
-            forces[sy] += fy;
-            forces[tx] -= fx;
-            forces[ty] -= fy;
+            if (masses) {
+                const ms = masses[src], mt = masses[tgt];
+                forces[sx] += fx / ms;
+                forces[sy] += fy / ms;
+                forces[tx] -= fx / mt;
+                forces[ty] -= fy / mt;
+            } else {
+                forces[sx] += fx;
+                forces[sy] += fy;
+                forces[tx] -= fx;
+                forces[ty] -= fy;
+            }
         }
 
         // ── 3. Central gravity ──
@@ -485,9 +504,10 @@ export class ForceLayout {
         forces: Float32Array,
         G: number,
         theta: number,
+        masses: Float32Array | null,
     ): void {
         // Rebuild quadtree (O(n), the tree object is reused)
-        this.quadTree.build(pos, sizes, n);
+        this.quadTree.build(pos, sizes, n, masses);
 
         for (let i = 0; i < n; i++) {
             if (sizes[i] <= 0) continue;
@@ -513,11 +533,13 @@ export class ForceLayout {
         sizes: Float32Array,
         forces: Float32Array,
         G: number,
+        masses: Float32Array | null,
     ): void {
         for (let i = 0; i < n; i++) {
             if (sizes[i] <= 0) continue;
             const ix = i * 2;
             const iy = ix + 1;
+            const mi = masses ? masses[i] : 1;
 
             for (let j = i + 1; j < n; j++) {
                 if (sizes[j] <= 0) continue;
@@ -536,18 +558,41 @@ export class ForceLayout {
                     dist = 0.1;
                 }
 
-                // G is negative → force pushes nodes apart
+                // G is negative → force pushes nodes apart. Per unit
+                // mass: F = G·mi·mj/d², so i feels mj and j feels mi
                 const forceMag = G / (dist * dist);
                 const fx = (dx / dist) * forceMag;
                 const fy = (dy / dist) * forceMag;
+                const mj = masses ? masses[j] : 1;
 
                 // Newton's 3rd law
-                forces[ix] -= fx;
-                forces[iy] -= fy;
-                forces[jx] += fx;
-                forces[jy] += fy;
+                forces[ix] -= fx * mj;
+                forces[iy] -= fy * mj;
+                forces[jx] += fx * mi;
+                forces[jy] += fy * mi;
             }
         }
+    }
+
+    /**
+     * Mass per node: 1 + degree, relative to a typical node's (see
+     * degreeMass()). Edges count like the GPU layout's springs:
+     * active, between two active nodes, not self-loops.
+     */
+    private computeMasses(n: number, sizes: Float32Array, edgeIdx: Uint32Array, edgeCount: number): Float32Array {
+        if (this.masses.length < n) this.masses = new Float32Array(n);
+        const m = this.masses;
+        m.fill(0, 0, n);
+        for (let e = 0; e < edgeCount; e++) {
+            if (!this.graph.isEdgeActive(e)) continue;
+            const a = edgeIdx[e * 2], b = edgeIdx[e * 2 + 1];
+            if (a === b || sizes[a] <= 0 || sizes[b] <= 0) continue;
+            m[a]++;
+            m[b]++;
+        }
+        const base = baseMass((i) => m[i], sizes, n);
+        for (let i = 0; i < n; i++) m[i] = degreeMass(m[i], base);
+        return m;
     }
 
     // =========================================================

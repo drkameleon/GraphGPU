@@ -422,6 +422,66 @@ describe('ForceLayout: edge weights', () => {
     });
 });
 
+describe('ForceLayout: degree mass', () => {
+    const positionsOf = (g: Graph) => Array.from(g.positions.subarray(0, g.nodeSlots * 2));
+
+    /** Star: hub 0 with `leaves` leaves, plus a ring of `ring` nodes elsewhere */
+    function star(leaves: number): Graph {
+        const g = new Graph({ seed: 4 });
+        for (let i = 0; i <= leaves; i++) g.addNode({ tag: 'n' });
+        for (let i = 1; i <= leaves; i++) g.addEdge({ tag: 'e', source: 0, target: i });
+        return g;
+    }
+
+    function meanLeafDistance(g: Graph, leaves: number): number {
+        let sum = 0;
+        for (let i = 1; i <= leaves; i++) sum += nodeDistance(g, 0, i);
+        return sum / leaves;
+    }
+
+    it('changes nothing when every node has the same degree', () => {
+        for (const theta of [0, 0.5]) {
+            const ring = (degreeMass: boolean) => {
+                const g = new Graph({ seed: 2 });
+                for (let i = 0; i < 30; i++) g.addNode({ tag: 'n' });
+                for (let i = 0; i < 30; i++) g.addEdge({ tag: 'e', source: i, target: (i + 1) % 30 });
+                new ForceLayout(g, { degreeMass, barnesHutTheta: theta, minVelocity: 0 }).step(50);
+                return positionsOf(g);
+            };
+            const on = ring(true), off = ring(false);
+            for (let k = 0; k < on.length; k++) expect(on[k]).toBeCloseTo(off[k], 5);
+        }
+    });
+
+    it("spreads out a hub's neighborhood", () => {
+        const settle = (degreeMass: boolean) => {
+            const g = star(40);
+            new ForceLayout(g, { degreeMass, maxIterations: 3000 }).step(3000);
+            return meanLeafDistance(g, 40);
+        };
+        expect(settle(true)).toBeGreaterThan(settle(false) * 1.2);
+    });
+
+    it('agrees between Barnes-Hut and brute force', () => {
+        const run = (theta: number) => {
+            const g = star(30);
+            for (let i = 1; i < 30; i += 3) g.addEdge({ tag: 'e', source: i, target: i + 1 });
+            new ForceLayout(g, { barnesHutTheta: theta, minVelocity: 0 }).step(1);
+            return positionsOf(g);
+        };
+        const exact = run(0), approx = run(0.05);
+        for (let k = 0; k < exact.length; k++) expect(approx[k]).toBeCloseTo(exact[k], 3);
+    });
+
+    it('stays stable with light leaves on very stiff springs', () => {
+        const g = star(60);
+        for (const id of g.activeEdgeIds()) g.setEdgeWeight(id, 1e6);
+        new ForceLayout(g, { minVelocity: 0 }).step(500);
+        expect(positionsOf(g).every(Number.isFinite)).toBe(true);
+        expect(meanLeafDistance(g, 60)).toBeLessThan(5);
+    });
+});
+
 describe('ForceLayout: stabilize', () => {
     it('runs the same ticks as step(), without animation frames', async () => {
         const a = randomGraph(40, 60);

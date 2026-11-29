@@ -21,6 +21,53 @@ export function springFactor(weight: number, influence: number): number {
 }
 
 /**
+ * Floor on a node's (relative) mass: lighter nodes would get their
+ * springs so stiff that the integration goes unstable.
+ */
+export const MIN_MASS = 0.25;
+
+/**
+ * Node mass from its degree: 1 + degree, relative to a typical node's
+ * (`baseMass`: 1 + the median degree, so uniform graphs keep their
+ * scale and typical nodes keep mass 1), at least MIN_MASS.
+ */
+export function degreeMass(degree: number, baseMass: number): number {
+    const m = (1 + degree) / baseMass;
+    return m > MIN_MASS ? m : MIN_MASS;
+}
+
+let histogram = new Uint32Array(64);
+
+/**
+ * 1 + the median degree of the active nodes (sizes > 0): the mass a
+ * typical node has. The median, not the mean: in skewed (scale-free)
+ * graphs the hubs pull the mean up, and the many low-degree nodes
+ * would end up lighter than 1.
+ */
+export function baseMass(degree: (i: number) => number, sizes: Float32Array, n: number): number {
+    let max = 0;
+    let active = 0;
+    for (let i = 0; i < n; i++) {
+        if (sizes[i] <= 0) continue;
+        const d = degree(i);
+        if (d > max) max = d;
+        active++;
+    }
+    if (active === 0) return 1;
+    if (histogram.length < max + 1) histogram = new Uint32Array(Math.max(max + 1, histogram.length * 2));
+    histogram.fill(0, 0, max + 1);
+    for (let i = 0; i < n; i++) if (sizes[i] > 0) histogram[degree(i)]++;
+    // Lower median
+    const half = (active - 1) >> 1;
+    let seen = 0;
+    for (let d = 0; d <= max; d++) {
+        seen += histogram[d];
+        if (seen > half) return 1 + d;
+    }
+    return 1 + max;
+}
+
+/**
  * Merge layout options (later sources win), skipping unset
  * (undefined) values so they never override a default, and map
  * the legacy names (repulsion, attraction, gravity).

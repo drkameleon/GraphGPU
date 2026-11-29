@@ -193,6 +193,16 @@ export interface LayoutOptions {
      */
     edgeWeightInfluence?: number;
 
+    // ── Mass ──
+    /**
+     * Give nodes a mass of 1 + their degree (relative to a typical
+     * node's, 1 + the median degree, so graphs where all nodes have
+     * about the same degree look the same): hubs push harder and move slower,
+     * spreading out their neighborhood instead of pulling it into a
+     * tight ball. Default: true
+     */
+    degreeMass?: boolean;
+
     // ── Central gravity ──
     /** Pull strength toward origin. Default: 0.003 */
     centralGravity?: number;
