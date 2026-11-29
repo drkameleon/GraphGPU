@@ -17,7 +17,10 @@
 import type { LayoutOptions } from '../types';
 import type { Graph } from '../core/Graph';
 import { QuadTree, coincidentDirection } from './QuadTree';
-import { resolveLayoutOptions, springFactor, degreeMass, baseMass } from './options';
+import {
+    resolveLayoutOptions, springFactor, degreeMass, baseMass,
+    OVERLAP_STIFFNESS, DEFAULT_RADIUS_SCALE,
+} from './options';
 
 export interface ForceLayoutConfig {
     // ── Repulsion (gravitational) ──
@@ -30,6 +33,9 @@ export interface ForceLayoutConfig {
     edgeWeightInfluence: number;   // stiffness × weight^influence (0 = ignore weights)
     // ── Mass ──
     degreeMass: boolean;           // mass = 1 + degree (hubs push harder, move slower)
+    // ── Overlap ──
+    preventOverlap: boolean;       // push apart overlapping nodes
+    radiusScale: number;           // node radius = size × radiusScale
     // ── Central gravity ──
     centralGravity: number;        // pull toward origin (vis.js: 0.3)
     // ── Integration ──
@@ -53,6 +59,8 @@ const DEFAULTS: ForceLayoutConfig = {
     springConstant: 0.06,          // moderate spring stiffness
     edgeWeightInfluence: 1,        // stiffness proportional to edge weight
     degreeMass: true,              // spreads out hubs' neighborhoods
+    preventOverlap: true,
+    radiusScale: DEFAULT_RADIUS_SCALE,
     centralGravity: 0.012,         // strong pull → keeps graph centered and compact
     damping: 0.18,                 // higher damping → smooth elastic settling
     timestep: 0.35,                // smaller steps → stable integration
@@ -76,6 +84,14 @@ const STABLE_TICKS = 10;
  * blocking for several. At least one tick always runs.
  */
 const TICKS_PER_FRAME = 3;
+
+/**
+ * Overlap pass: cells holding more nodes than this are skipped. That
+ * only happens where the graph is still a dense ball (start of a
+ * layout), which repulsion spreads out first; it keeps the pass at
+ * O(n · cap) instead of O(n²) there.
+ */
+const OVERLAP_CELL_CAP = 48;
 
 const now: () => number = typeof performance !== 'undefined'
     ? () => performance.now()
@@ -131,6 +147,11 @@ export class ForceLayout {
     /** Bumped by stop(): a stabilize() loop from before quits */
     private runToken: number = 0;
 
+    /** Overlap pass: spatial hash (bucket heads, per-node next), reused */
+    private hashStart: Int32Array = new Int32Array(0);
+    private hashFill: Int32Array = new Int32Array(0);
+    private hashEntries: Int32Array = new Int32Array(0);
+
     /** Barnes-Hut quadtree — reused across ticks (no re-allocation) */
     private quadTree: QuadTree;
 
@@ -157,6 +178,8 @@ export class ForceLayout {
             springConstant: opts?.springConstant ?? DEFAULTS.springConstant,
             edgeWeightInfluence: opts?.edgeWeightInfluence ?? DEFAULTS.edgeWeightInfluence,
             degreeMass: opts?.degreeMass ?? DEFAULTS.degreeMass,
+            preventOverlap: opts?.preventOverlap ?? DEFAULTS.preventOverlap,
+            radiusScale: opts?.radiusScale ?? DEFAULTS.radiusScale,
             centralGravity: opts?.centralGravity ?? DEFAULTS.centralGravity,
             damping: opts?.damping ?? DEFAULTS.damping,
             timestep: opts?.timestep ?? DEFAULTS.timestep,
@@ -195,6 +218,11 @@ export class ForceLayout {
 
     unpin(nodeId: number): void {
         this.pinned.delete(nodeId);
+    }
+
+    /** Node radius per unit of size changed (e.g. a new node size) */
+    setRadiusScale(scale: number): void {
+        this.config.radiusScale = scale;
     }
 
     // =========================================================
@@ -389,6 +417,11 @@ export class ForceLayout {
             }
         }
 
+        // ── 1b. Overlap: push apart nodes whose circles overlap ──
+        if (cfg.preventOverlap && cfg.radiusScale > 0) {
+            this.repulsionOverlap(n, pos, sizes, forces, cfg.radiusScale, masses);
+        }
+
         // ── 2. Edge springs (Hooke's law) ──
         // vis.js: springForce = springConstant * (springLength - distance) / distance
         // Stiffness scaled by the edge's weight (springFactor)
@@ -570,6 +603,131 @@ export class ForceLayout {
                 forces[iy] -= fy * mj;
                 forces[jx] += fx * mi;
                 forces[jy] += fy * mi;
+            }
+        }
+    }
+
+    /**
+     * Contact force between overlapping nodes: F = k·overlap, along
+     * the line between them (radius = size × radiusScale).
+     *
+     * Candidate pairs come from a spatial hash with cells about as big
+     * as an average node; a node goes into every cell its bounding box
+     * covers (big ones into many), and a pair is handled only in the
+     * cell holding the corner of their boxes' overlap, so once.
+     *
+     * Where the graph is still a dense ball (start of a layout: every
+     * node overlaps many) this would be O(n²): crowded cells are
+     * skipped (OVERLAP_CELL_CAP) and repulsion spreads them out first.
+     * Once nodes are spread, it's O(n).
+     */
+    private repulsionOverlap(
+        n: number,
+        pos: Float32Array,
+        sizes: Float32Array,
+        forces: Float32Array,
+        radiusScale: number,
+        masses: Float32Array | null,
+    ): void {
+        let sumSize = 0;
+        let active = 0;
+        for (let i = 0; i < n; i++) {
+            if (sizes[i] <= 0) continue;
+            if (!Number.isFinite(pos[i * 2]) || !Number.isFinite(pos[i * 2 + 1])) continue;
+            sumSize += sizes[i];
+            active++;
+        }
+        if (active < 2) return;
+        const cell = 2 * (sumSize / active) * radiusScale;
+        if (!(cell > 0)) return;
+        const inv = 1 / cell;
+
+        // Cell range of a node's box, per axis
+        const lo = (v: number, r: number) => Math.floor((v - r) * inv);
+        const hi = (v: number, r: number) => Math.floor((v + r) * inv);
+
+        // Hash table: power of two, ≥ 2 slots per node
+        let slots = 1;
+        while (slots < active * 2) slots <<= 1;
+        const mask = slots - 1;
+        const slotOf = (cx: number, cy: number) =>
+            (Math.imul(cx, 0x9E3779B1) ^ Math.imul(cy, 0x85EBCA77)) & mask;
+
+        // Counting sort of (slot, node) entries: count, prefix, fill
+        if (this.hashStart.length !== slots + 1) this.hashStart = new Int32Array(slots + 1);
+        const start = this.hashStart;
+        start.fill(0);
+        let entries = 0;
+        for (let i = 0; i < n; i++) {
+            if (sizes[i] <= 0) continue;
+            const x = pos[i * 2], y = pos[i * 2 + 1];
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+            const r = sizes[i] * radiusScale;
+            const x1 = hi(x, r), y1 = hi(y, r);
+            for (let cy = lo(y, r); cy <= y1; cy++) {
+                for (let cx = lo(x, r); cx <= x1; cx++) {
+                    start[slotOf(cx, cy) + 1]++;
+                    entries++;
+                }
+            }
+        }
+
+        for (let k = 0; k < slots; k++) start[k + 1] += start[k];
+        if (this.hashEntries.length < entries) this.hashEntries = new Int32Array(entries);
+        const list = this.hashEntries;
+        const fill = this.hashFill.length >= slots ? this.hashFill : (this.hashFill = new Int32Array(slots));
+        fill.set(start.subarray(0, slots));
+        for (let i = 0; i < n; i++) {
+            if (sizes[i] <= 0) continue;
+            const x = pos[i * 2], y = pos[i * 2 + 1];
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+            const r = sizes[i] * radiusScale;
+            const x1 = hi(x, r), y1 = hi(y, r);
+            for (let cy = lo(y, r); cy <= y1; cy++) {
+                for (let cx = lo(x, r); cx <= x1; cx++) list[fill[slotOf(cx, cy)]++] = i;
+            }
+        }
+
+        for (let i = 0; i < n; i++) {
+            if (sizes[i] <= 0) continue;
+            const xi = pos[i * 2], yi = pos[i * 2 + 1];
+            if (!Number.isFinite(xi) || !Number.isFinite(yi)) continue;
+            const ri = sizes[i] * radiusScale;
+            const mi = masses ? masses[i] : 1;
+            const x1 = hi(xi, ri), y1 = hi(yi, ri);
+            for (let cy = lo(yi, ri); cy <= y1; cy++) {
+                for (let cx = lo(xi, ri); cx <= x1; cx++) {
+                    const h = slotOf(cx, cy);
+                    if (start[h + 1] - start[h] > OVERLAP_CELL_CAP) continue; // dense ball
+                    for (let k = start[h]; k < start[h + 1]; k++) {
+                        const j = list[k];
+                        if (j <= i) continue; // each pair from its lower id
+                        const rj = sizes[j] * radiusScale;
+                        const xj = pos[j * 2], yj = pos[j * 2 + 1];
+                        // Handled in the cell of the boxes' overlap corner only
+                        // (same arithmetic as lo(), so the cells agree exactly)
+                        if (Math.floor(Math.max(xi - ri, xj - rj) * inv) !== cx) continue;
+                        if (Math.floor(Math.max(yi - ri, yj - rj) * inv) !== cy) continue;
+                        const rr = ri + rj;
+                        let dx = xi - xj;
+                        let dy = yi - yj;
+                        const d2 = dx * dx + dy * dy;
+                        if (d2 >= rr * rr) continue;
+                        let d = Math.sqrt(d2);
+                        const overlap = rr - d;
+                        if (d < 1e-9) {
+                            const [ux, uy] = coincidentDirection(i, j);
+                            dx = ux; dy = uy; d = 1;
+                        }
+                        // Push apart, per unit mass
+                        const f = OVERLAP_STIFFNESS * overlap / d;
+                        const mj = masses ? masses[j] : 1;
+                        forces[i * 2] += dx * f / mi;
+                        forces[i * 2 + 1] += dy * f / mi;
+                        forces[j * 2] -= dx * f / mj;
+                        forces[j * 2 + 1] -= dy * f / mj;
+                    }
+                }
             }
         }
     }

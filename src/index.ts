@@ -575,6 +575,8 @@ export class GraphGPU {
         springConstant?: number;
         edgeWeightInfluence?: number;
         degreeMass?: boolean;
+        preventOverlap?: boolean;
+        radiusScale?: number;
         centralGravity?: number;
         damping?: number;
         timestep?: number;
@@ -640,7 +642,9 @@ export class GraphGPU {
      */
     private createLayout(overrides?: object): ForceLayout | WorkerForceLayout {
         this.layoutStarted();
-        const opts = resolveLayoutOptions<LayoutOptions>(this.options.layout, overrides, { type: 'force' });
+        const opts = resolveLayoutOptions<LayoutOptions>(
+            { radiusScale: this.radiusScale() }, this.options.layout, overrides, { type: 'force' },
+        );
         const useWorker = opts.useWorker === undefined || opts.useWorker === 'auto'
             ? this.graph.numNodes >= AUTO_WORKER_NODES
             : opts.useWorker;
@@ -690,6 +694,8 @@ export class GraphGPU {
         springConstant?: number;
         edgeWeightInfluence?: number;
         degreeMass?: boolean;
+        preventOverlap?: boolean;
+        radiusScale?: number;
         centralGravity?: number;
         damping?: number;
         timestep?: number;
@@ -714,7 +720,9 @@ export class GraphGPU {
 
         this.layoutStarted();
         // Shares the renderer's positions buffer: no per-frame copies
-        const config = resolveLayoutOptions<Partial<GPUForceConfig>>(this.options.layout, opts);
+        const config = resolveLayoutOptions<Partial<GPUForceConfig>>(
+            { radiusScale: this.radiusScale() }, this.options.layout, opts,
+        );
         this.gpuLayout = new GPUForceLayout(device, this.graph, config, this.renderer);
         this.wireLayoutEvents(this.gpuLayout);
         for (const slot of this.pins) this.gpuLayout.pin(slot);
@@ -909,6 +917,17 @@ export class GraphGPU {
     setNodeSize(size: number): void {
         this.renderer.setNodeScale(size);
         this.controls.setNodeScale(size);
+        // Layouts keep nodes from overlapping: tell them the new radii
+        // (unless the app set its own radiusScale)
+        if (this.options.layout?.radiusScale === undefined) {
+            this.layout?.setRadiusScale(this.radiusScale());
+            this.gpuLayout?.setRadiusScale(this.radiusScale());
+        }
+    }
+
+    /** Node radius in world units per unit of node size, as drawn */
+    private radiusScale(): number {
+        return this.renderer.getNodeScale() * 0.01;
     }
 
     /**
