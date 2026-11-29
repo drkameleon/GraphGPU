@@ -148,7 +148,7 @@ new GraphGPU({
 | `fetch(tag, filter?)` | Nodes with a tag (optionally matching some properties) |
 | `what(nodeId)` | A node, with its tag and properties |
 | `edge(edgeId)` | An edge, with its tag, endpoints and properties |
-| `update(nodeId, changes)` | Change a node: `tag`, `properties` (merged, or replaced with `replaceProperties`), `color` (`null` = tag color), `size`, `x`, `y` |
+| `update(nodeId, changes)` | Change a node: `tag`, `properties` (merged, or replaced with `replaceProperties`), `color` (`null` = tag color), `size`, `x`, `y`, `shape`, `borderWidth`, `borderColor`, `icon`, `image` (`null` resets) |
 | `updateEdge(edgeId, changes)` | Change an edge: `tag`, `properties`, `color`, `weight`, `width` (CSS px), `opacity`, `dash` (`'solid'`, `'dashed'`, `'dotted'`, `'dash-dot'`); `null` goes back to the default |
 | `upsert(key, tag, properties?, opts?)` | Add a node with this key, or update the one that has it |
 | `related(nodeId)` / `edges(nodeId)` | A node's neighbors / edges |
