@@ -155,18 +155,56 @@ describe('Renderer: edges', () => {
         expect(edgeWrites().length).toBe(before);
     });
 
-    it('re-uploads edges when they change', async () => {
+    it('re-uploads edges when they change: just the changed ones', async () => {
         await flushFrames(1);
-        const count = () => gpu.writes.filter(w => w.buffer === edgeBuffer()).length;
-        let before = count();
-        g.link(0, 'e', 5);
+        const buffer = edgeBuffer();
+        const writes = () => gpu.writes.filter(w => w.buffer === buffer);
+        let before = writes().length;
+        const [id] = g.link(0, 'e', 5);
         await flushFrames(1);
-        expect(count()).toBe(before + 1);
+        // One edge: one 12-byte write, at its slot
+        expect(writes().slice(before).map(w => w.bytes)).toEqual([12]);
+        const data = new Uint32Array(buffer.data);
+        expect(data[(id % 2 ** 26) * 3]).toBe(0);
+        expect(data[(id % 2 ** 26) * 3 + 1]).toBe(5);
 
-        before = count();
+        // Recolor + remove two neighbors: one write for the run of slots
+        before = writes().length;
+        g.updateEdge(3, { color: '#ff0000' });
+        g.unlink(4);
+        await flushFrames(1);
+        expect(writes().slice(before).map(w => w.bytes)).toEqual([24]);
+        expect(data[4 * 3 + 2] >>> 24).toBe(0);
+
+        // Bulk change: everything at once
+        before = writes().length;
         g.setPalette('vibrant');
         await flushFrames(1);
-        expect(count()).toBe(before + 1);
+        expect(writes().slice(before).map(w => w.bytes)).toEqual([g.getGraph().edgeSlots * 12]);
+    });
+
+    it('does not re-upload edges when nodes are added', async () => {
+        await flushFrames(1);
+        const before = edgeWrites().length;
+        const total = gpu.writes.length;
+        g.put('n', {});
+        await flushFrames(1);
+        expect(edgeWrites().length).toBe(before);
+        expect(gpu.writes.slice(total).every(w => w.buffer !== edgeBuffer())).toBe(true);
+    });
+
+    it('keeps the count of drawn edges right across patches', async () => {
+        await flushFrames(1);
+        const r = (g as unknown as { renderer: { visibleEdges: number } }).renderer;
+        expect(r.visibleEdges).toBe(9);
+        g.unlink(2);
+        g.link(1, 'e', 7);
+        g.link(2, 'e', 7);
+        await flushFrames(1);
+        expect(r.visibleEdges).toBe(10);
+        g.unput(7);
+        await flushFrames(1);
+        expect(r.visibleEdges).toBe(g.edgeCount);
     });
 
     it('hides removed edges instead of compacting', async () => {

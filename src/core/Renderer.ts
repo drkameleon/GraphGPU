@@ -25,6 +25,9 @@ const EDGE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1 + 4); // 80 bytes
 
 const DEFAULT_FONT_FAMILY = '-apple-system,"Segoe UI",Helvetica,Arial,sans-serif';
 
+/** Edge edits always patched one run at a time, below this many */
+const MIN_EDGE_PATCHES = 64;
+
 export class Renderer implements PositionTarget {
     private device!: GPUDevice;
     private context!: GPUCanvasContext;
@@ -53,8 +56,8 @@ export class Renderer implements PositionTarget {
     private edgeData: Uint32Array = new Uint32Array(0);
 
     // Edges currently on the GPU (re-uploaded only when edges change)
-    private uploadedStructure: number = -1;
-    private uploadedEdgeColors: number = -1;
+    /** The GPU edge list is complete (else: next upload is a full one) */
+    private edgesUploaded: boolean = false;
     private drawnEdges: number = 0;        // instances drawn (edge slots)
     private visibleEdges: number = 0;      // active ones
 
@@ -243,8 +246,7 @@ export class Renderer implements PositionTarget {
         this.msaaTexture = null;
         this.gpuNodeCapacity = 0;
         this.gpuEdgeCapacity = 0;
-        this.uploadedStructure = -1;
-        this.uploadedEdgeColors = -1;
+        this.edgesUploaded = false;
         this.drawnEdges = 0;
         this.visibleEdges = 0;
         this.graph.dirtyNodes = true;
@@ -491,6 +493,7 @@ export class Renderer implements PositionTarget {
         });
         this.gpuEdgeCapacity = cap;
         this.edgeData = new Uint32Array(cap * 3);
+        this.edgesUploaded = false; // a fresh, empty buffer
     }
 
     /**
@@ -553,46 +556,81 @@ export class Renderer implements PositionTarget {
      * only runs when edges are added, removed or recolored — not
      * when nodes move.
      */
+    /**
+     * Upload edges: just the slots that changed since the last upload
+     * (one write per run of consecutive slots), or all of them after a
+     * bulk change, a buffer reallocation or a device loss.
+     */
     private uploadEdgeData(): void {
+        const edits = this.graph.takeEdgeEdits();
         const edgeCount = this.graph.edgeSlots;
+        let full = edits === null || !this.edgesUploaded;
         if (edgeCount > this.gpuEdgeCapacity) {
             this.reallocEdgeBuffers(edgeCount * 2);
+            full = true;
         }
+        // Many edits (of a big part of the edges): one big write beats lots of small ones
+        if (!full && edits!.length > MIN_EDGE_PATCHES && edits!.length > edgeCount / 8) full = true;
 
-        const indices = this.graph.edgeIndices;
-        const edgeColors = this.graph.edgeColors;
         const data = this.edgeData;
-        let visible = 0;
-
-        for (let i = 0; i < edgeCount; i++) {
-            const src = indices[i * 2];
-            const tgt = indices[i * 2 + 1];
-            const o = i * 3;
-            if (!this.graph.isEdgeActive(i) ||
-                !this.graph.isNodeActive(src) || !this.graph.isNodeActive(tgt)) {
-                // Removed slot: alpha 0 makes the shader skip it
-                data[o] = 0;
-                data[o + 1] = 0;
-                data[o + 2] = 0;
-                continue;
+        if (full) {
+            let visible = 0;
+            for (let i = 0; i < edgeCount; i++) visible += this.packEdge(i);
+            if (edgeCount > 0) {
+                this.device.queue.writeBuffer(this.gpuEdges, 0, data.buffer, 0, edgeCount * 3 * 4);
             }
-            data[o] = src;
-            data[o + 1] = tgt;
-            data[o + 2] = packColor(
-                edgeColors[i * 3], edgeColors[i * 3 + 1], edgeColors[i * 3 + 2],
-                this.selectedEdges.has(i),
-            );
-            visible++;
-        }
-
-        if (edgeCount > 0) {
-            this.device.queue.writeBuffer(this.gpuEdges, 0, data.buffer, 0, edgeCount * 3 * 4);
+            this.visibleEdges = visible;
+        } else if (edits!.length > 0) {
+            let visible = this.visibleEdges;
+            const slots: number[] = [];
+            for (const i of edits!) {
+                if (i < edgeCount) slots.push(i);
+                else if (i < this.drawnEdges && data[i * 3 + 2] >>> 24 !== 0) {
+                    // Removed from the tail: no longer drawn at all
+                    visible--;
+                    data[i * 3] = data[i * 3 + 1] = data[i * 3 + 2] = 0;
+                }
+            }
+            slots.sort((a, b) => a - b);
+            for (const i of slots) {
+                // Slots past the old extent hold nothing drawn
+                const was = i < this.drawnEdges && data[i * 3 + 2] >>> 24 !== 0 ? 1 : 0;
+                visible += this.packEdge(i) - was;
+            }
+            // One write per run of consecutive slots
+            for (let k = 0; k < slots.length;) {
+                let end = k + 1;
+                while (end < slots.length && slots[end] === slots[end - 1] + 1) end++;
+                const first = slots[k], count = slots[end - 1] - first + 1;
+                this.device.queue.writeBuffer(this.gpuEdges, first * 12, data.buffer, first * 12, count * 12);
+                k = end;
+            }
+            this.visibleEdges = visible;
         }
 
         this.drawnEdges = edgeCount;
-        this.visibleEdges = visible;
-        this.uploadedStructure = this.graph.structureVersion;
-        this.uploadedEdgeColors = this.graph.edgeColorVersion;
+        this.edgesUploaded = true;
+    }
+
+    /** Pack one edge slot into the staging data; 1 if it's drawn */
+    private packEdge(i: number): number {
+        const g = this.graph;
+        const src = g.edgeIndices[i * 2];
+        const tgt = g.edgeIndices[i * 2 + 1];
+        const data = this.edgeData;
+        const o = i * 3;
+        if (!g.isEdgeActive(i) || !g.isNodeActive(src) || !g.isNodeActive(tgt)) {
+            // Removed slot: alpha 0 makes the shader skip it
+            data[o] = 0;
+            data[o + 1] = 0;
+            data[o + 2] = 0;
+            return 0;
+        }
+        const c = g.edgeColors;
+        data[o] = src;
+        data[o + 1] = tgt;
+        data[o + 2] = packColor(c[i * 3], c[i * 3 + 1], c[i * 3 + 2], this.selectedEdges.has(i));
+        return 1;
     }
 
     // =========================================================
@@ -623,8 +661,7 @@ export class Renderer implements PositionTarget {
         if (this.graph.dirtyNodes || this.graph.dirtyNodeAttributes || this.selectionDirty) {
             this.uploadNodeData();
         }
-        if (this.uploadedStructure !== this.graph.structureVersion ||
-            this.uploadedEdgeColors !== this.graph.edgeColorVersion) {
+        if (this.graph.hasEdgeEdits || !this.edgesUploaded) {
             this.uploadEdgeData();
         }
         this.graph.dirtyEdges = false;
@@ -905,10 +942,8 @@ export class Renderer implements PositionTarget {
      * picks the change up anyway.
      */
     private patchEdgeColor(id: number): void {
-        if (!this.initialized ||
-            this.uploadedStructure !== this.graph.structureVersion ||
-            this.uploadedEdgeColors !== this.graph.edgeColorVersion ||
-            id >= this.drawnEdges) return;
+        // Edges not uploaded yet (or this one is new): the upload picks it up
+        if (!this.initialized || !this.edgesUploaded || id >= this.drawnEdges) return;
         const word = this.edgeData[id * 3 + 2];
         if (word >>> 24 === 0) return; // removed slot
         const c = this.graph.edgeColors;
