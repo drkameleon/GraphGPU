@@ -25,18 +25,21 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:gpu": "deno run --unstable-webgpu --unstable-sloppy-imports --allow-env --allow-read tests/gpu/smoke.ts",
+    "test:e2e": "playwright test -c e2e",
     "bench": "tsx bench/run.ts",
     "bench:compare": "bash bench/ab.sh",
     "clean": "rm -rf dist",
     "prepublishOnly": "npm run clean && npm run build"
   },
   "devDependencies": {
+    "@playwright/test": "^1.49.1",
     "@types/node": "^24.19.4",
     "@webgpu/types": "^0.1.40",
     "happy-dom": "^21.0.4",
     "tinybench": "^6.2.5",
     "tsx": "^4.23.15",
     "typescript": "^5.4.0",
+    "vite": "^8.4.0",
     "vitest": "^5.1.2"
   },
   "keywords": [

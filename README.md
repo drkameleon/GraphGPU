@@ -321,6 +321,7 @@ src/
         index.ts          # TypeScript type definitions
 tests/                    # Unit tests (vitest, happy-dom, fake GPU device)
     gpu/smoke.ts          # Real-GPU smoke test (Deno WebGPU)
+e2e/                      # Browser tests (Playwright + Chromium WebGPU)
 bench/                    # Benchmarks (tinybench) + base-vs-head comparison
 ```
 
@@ -336,6 +337,8 @@ npm install
 npm test            # single run
 npm run test:watch  # watch mode
 npm run test:gpu    # real-GPU smoke test (needs Deno)
+npm run test:e2e    # browser tests (npx playwright install chromium first,
+                    # or PW_CHANNEL=chrome to use your installed Chrome)
 ```
 
 And the benchmarks:
