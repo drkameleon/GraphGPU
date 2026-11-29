@@ -53,6 +53,12 @@ export default defineConfig({
             use: { browserName: 'chromium', channel, headless: !process.env.E2E_HEADED, launchOptions: { args: webgpuArgs } },
         },
         {
+            // The same tests on the WebGL2 backend (see graph.spec.ts)
+            name: 'webgl',
+            testMatch: /graph\.spec/,
+            use: { browserName: 'chromium', channel, headless: !process.env.E2E_HEADED, launchOptions: { args: webgpuArgs }, backend: 'webgl' },
+        },
+        {
             name: 'no-webgpu',
             testMatch: /no-webgpu/,
             use: { browserName: 'chromium', channel },

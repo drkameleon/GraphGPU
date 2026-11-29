@@ -24,8 +24,12 @@ const canvas = document.getElementById('c') as HTMLCanvasElement;
 window.unavailable = false;
 window.events = [];
 
+// ?renderer=webgl: the WebGL2 backend (the same tests run on both)
+const backend = new URLSearchParams(location.search).get('renderer') as 'webgpu' | 'webgl' | null;
+
 const g = new GraphGPU({
     canvas,
+    renderer: backend ?? 'auto',
     pixelRatio: 1,
     background: [0, 0, 0, 1],
     nodeSize: 4,
