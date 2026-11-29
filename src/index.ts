@@ -998,6 +998,42 @@ export class GraphGPU {
         return this.camera.getState();
     }
 
+    /** Canvas pixels per CSS pixel (the camera works in canvas pixels) */
+    private canvasScale(): number {
+        const width = this.canvas.getBoundingClientRect().width;
+        return width > 0 ? this.canvas.width / width : this.renderer.getPixelRatio();
+    }
+
+    /**
+     * World (graph) coordinates → CSS pixels from the canvas's
+     * top-left corner, e.g. to put a DOM element over a spot.
+     */
+    worldToScreen(x: number, y: number): [number, number] {
+        const k = this.canvasScale();
+        const [sx, sy] = this.camera.worldToScreen(x, y);
+        return [sx / k, sy / k];
+    }
+
+    /** CSS pixels from the canvas's top-left corner → world (graph) coordinates */
+    screenToWorld(x: number, y: number): [number, number] {
+        const k = this.canvasScale();
+        return this.camera.screenToWorld(x * k, y * k);
+    }
+
+    /**
+     * Where a node is on screen (CSS pixels from the canvas's top-left
+     * corner), e.g. to anchor a tooltip; null if there's no such node
+     *
+     * @example
+     *   const [x, y] = g.getNodeScreenPosition(id)!;
+     *   tip.style.transform = `translate(${x}px, ${y}px)`;
+     */
+    getNodeScreenPosition(id: NodeRef): [number, number] | null {
+        const slot = this.slotOfNode(id);
+        if (slot < 0) return null;
+        return this.worldToScreen(this.graph.positions[slot * 2], this.graph.positions[slot * 2 + 1]);
+    }
+
     // =========================================================
     // Palette
     // =========================================================

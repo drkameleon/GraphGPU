@@ -353,9 +353,14 @@ export type GraphGPUEventType =
 export interface GraphGPUEvent<T = unknown> {
     type: GraphGPUEventType;
     target: T;
+    /** The DOM event behind it (pointer-driven events) */
     originalEvent?: Event;
+    /** Pointer position in CSS pixels from the canvas's top-left corner (pointer-driven events) */
     x?: number;
     y?: number;
+    /** Pointer position in world (graph) coordinates (pointer-driven events) */
+    worldX?: number;
+    worldY?: number;
 }
 
 export type GraphGPUEventHandler<T = unknown> = (event: GraphGPUEvent<T>) => void;

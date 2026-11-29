@@ -177,6 +177,8 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 | `fitView(padding?, nodes?)` | Fit camera to show all nodes (or just `nodes`, e.g. the selection) |
 | `focusNode(id, zoom?)` | Center the camera on a node, optionally zooming |
 | `setView(x, y, zoom?)` / `getView()` / `resetView()` | Set / read / reset the camera |
+| `worldToScreen(x, y)` / `screenToWorld(x, y)` | Convert between world coordinates and CSS pixels from the canvas's top-left corner |
+| `getNodeScreenPosition(id)` | Where a node is on screen (CSS px), e.g. to anchor a tooltip or menu |
 | `resetPositions()` | Randomize all node positions (seeded: reproducible) |
 | `resize()` | Re-read the canvas size (automatic unless `autoResize: false`) |
 
@@ -209,6 +211,12 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 #### Events
 
 `node:click` · `node:select` · `node:deselect` · `node:hover` · `node:hoverout` · `node:drag` · `node:dragstart` · `node:dragend` · `node:dblclick` · `edge:click` · `edge:select` · `edge:deselect` · `edge:hover` · `edge:hoverout` · `canvas:click` · `canvas:pan` · `canvas:zoom`
+
+Pointer-driven events carry where the pointer is: `x`, `y` (CSS px from the canvas's top-left corner), `worldX`, `worldY`, and the DOM event as `originalEvent`, so a tooltip or menu needs no conversions:
+
+```typescript
+g.on('node:hover', (e) => showTooltip(e.target, e.x, e.y));
+```
 
 `layout:start` · `layout:tick` (`{ iteration, energy }`) · `layout:stop` · `render:frame` (render stats: `fps`, `frameTime`, `nodeCount`, `edgeCount`, ...)
 

@@ -909,3 +909,27 @@ describe('GraphGPU: layout transitions', () => {
         expect(frames.size).toBe(0);
     });
 });
+
+describe('GraphGPU: screen positions', () => {
+    it('converts between CSS pixels and world coordinates', () => {
+        vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+            left: 0, top: 0, right: 150, bottom: 75, width: 150, height: 75, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        // happy-dom canvases are 300×150: 2 canvas px per CSS px
+        const center = g.worldToScreen(0, 0);
+        expect(center[0]).toBeCloseTo(75);
+        expect(center[1]).toBeCloseTo(37.5);
+        const [wx, wy] = g.screenToWorld(10, 20);
+        const back = g.worldToScreen(wx, wy);
+        expect(back[0]).toBeCloseTo(10);
+        expect(back[1]).toBeCloseTo(20);
+    });
+
+    it("gives a node's screen position, null for unknown nodes", () => {
+        const id = g.put('n', { name: 'here' }, { x: 0.5, y: -0.25 });
+        expect(g.getNodeScreenPosition(id)).toEqual(g.worldToScreen(0.5, -0.25));
+        g.unput(id);
+        expect(g.getNodeScreenPosition(id)).toBeNull();
+        expect(g.getNodeScreenPosition('nope')).toBeNull();
+    });
+});
