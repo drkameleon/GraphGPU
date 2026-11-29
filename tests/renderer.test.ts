@@ -715,6 +715,40 @@ describe('Renderer: device limits', () => {
     });
 });
 
+describe('Renderer: background', () => {
+    it('is opaque by default', async () => {
+        await flushFrames(1);
+        expect(gpu.configs.at(-1)?.alphaMode).toBe('opaque');
+        expect(gpu.clearValue?.a).toBe(1);
+    });
+
+    it('lets the page show through a see-through background (premultiplied)', async () => {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        const h = new GraphGPU({ canvas: c, background: [1, 0.5, 0, 0.5] });
+        await h.init();
+        await flushFrames(1);
+        expect(gpu.configs.at(-1)?.alphaMode).toBe('premultiplied');
+        expect(gpu.clearValue).toEqual({ r: 0.5, g: 0.25, b: 0, a: 0.5 });
+
+        // Back to opaque, and to fully transparent: reconfigured each time
+        h.setBackground('#ffffff');
+        await flushFrames(1);
+        expect(gpu.configs.at(-1)?.alphaMode).toBe('opaque');
+        expect(gpu.clearValue).toEqual({ r: 1, g: 1, b: 1, a: 1 });
+        h.setBackground('transparent');
+        await flushFrames(1);
+        expect(gpu.configs.at(-1)?.alphaMode).toBe('premultiplied');
+        expect(gpu.clearValue).toEqual({ r: 0, g: 0, b: 0, a: 0 });
+        const configs = gpu.configs.length;
+        h.setBackground([0, 0, 1, 0.2]); // still see-through: no reconfigure
+        expect(gpu.configs.length).toBe(configs);
+        h.destroy();
+        c.remove();
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');

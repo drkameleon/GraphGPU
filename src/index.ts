@@ -1035,9 +1035,10 @@ export class GraphGPU {
     // =========================================================
 
     /**
-     * Change background color at runtime.
+     * Change background color at runtime. With alpha < 1 (e.g.
+     * 'transparent' or [0, 0, 0, 0]) the page shows through.
      */
-    setBackground(color: [number, number, number, number]): void {
+    setBackground(color: ColorInput): void {
         this.renderer.setBackground(color);
     }
 

@@ -99,7 +99,7 @@ new GraphGPU({
     nodeSize?: number,          // default: 6
     edgeOpacity?: number,       // default: 0.12
     palette?: string | Palette, // default: 'default'
-    background?: ColorInput,    // default: [0.02, 0.02, 0.04, 1]
+    background?: ColorInput,    // default: [0.02, 0.02, 0.04, 1]; alpha < 1 (or 'transparent') shows the page through
     antialias?: boolean,        // default: true
     pixelRatio?: number,        // default: devicePixelRatio
     maxNodes?: number,          // initial capacity (grows automatically), default: 4096
@@ -185,7 +185,7 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 | Method | Description |
 |--------|-------------|
 | `setPalette(name)` | Switch color palette (recolors nodes AND edges) |
-| `setBackground(rgba)` | Change background color |
+| `setBackground(color)` | Change background color (any `ColorInput`; see-through with alpha < 1) |
 | `setNodeSize(size)` | Change node size at runtime |
 | `setEdgeOpacity(opacity)` | Change edge opacity at runtime |
 | `setLabelsVisible(bool)` | Show or hide all labels (node + edge) |
