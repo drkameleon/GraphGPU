@@ -141,7 +141,7 @@ new GraphGPU({
 |--------|-------------|
 | `put(tag, properties?, opts?)` | Add a node with a tag and optional properties (`opts`: `x`, `y`, `size`, `color`, `key`, `near`) |
 | `putMany(tag, items)` | Add many nodes at once |
-| `link(source, tag, target, properties?, opts?)` | Add an edge (supports arrays for batch linking; `opts`: `key`, `weight`); throws if an endpoint doesn't exist |
+| `link(source, tag, target, properties?, opts?)` | Add an edge (supports arrays for batch linking; `opts`: `key`, `weight`, `width`, `opacity`, `dash`); throws if an endpoint doesn't exist |
 | `unput(nodeId)` | Remove a node and its connected edges |
 | `unlink(edgeId)` | Remove an edge |
 | `clear()` | Remove everything |
@@ -149,7 +149,7 @@ new GraphGPU({
 | `what(nodeId)` | A node, with its tag and properties |
 | `edge(edgeId)` | An edge, with its tag, endpoints and properties |
 | `update(nodeId, changes)` | Change a node: `tag`, `properties` (merged, or replaced with `replaceProperties`), `color` (`null` = tag color), `size`, `x`, `y` |
-| `updateEdge(edgeId, changes)` | Change an edge: `tag`, `properties`, `color`, `weight` |
+| `updateEdge(edgeId, changes)` | Change an edge: `tag`, `properties`, `color`, `weight`, `width` (CSS px), `opacity`, `dash` (`'solid'`, `'dashed'`, `'dotted'`, `'dash-dot'`); `null` goes back to the default |
 | `upsert(key, tag, properties?, opts?)` | Add a node with this key, or update the one that has it |
 | `related(nodeId)` / `edges(nodeId)` | A node's neighbors / edges |
 | `tags()` | All node tags |

@@ -10,7 +10,7 @@
 // shared (BaseRenderer). No GPU layout here: layouts run on the CPU.
 // ============================================================
 
-import { BaseRenderer } from './BaseRenderer';
+import { BaseRenderer, EDGE_WORDS, EDGE_BYTES } from './BaseRenderer';
 import { CURVE_SEGMENTS } from './EdgeCurves';
 import {
     TEXTURE_WIDTH,
@@ -26,7 +26,7 @@ interface Program {
 }
 
 const NODE_UNIFORMS = ['u_col0', 'u_col1', 'u_col2', 'u_viewport', 'u_nodeScale', 'u_dim', 'u_minNodePx', 'u_maxNodePx', 'u_positions', 'u_sizes'];
-const EDGE_UNIFORMS = [...NODE_UNIFORMS, 'u_edgeOpacity', 'u_edgeWidth', 'u_arrows'];
+const EDGE_UNIFORMS = [...NODE_UNIFORMS, 'u_edgeOpacity', 'u_edgeWidth', 'u_arrows', 'u_pixelRatio'];
 
 export class GLRenderer extends BaseRenderer {
     private gl: WebGL2RenderingContext | null = null;
@@ -175,7 +175,7 @@ export class GLRenderer extends BaseRenderer {
     }
 
     protected maxEdgeSlots(): number {
-        return Math.floor(MAX_BUFFER_BYTES / 12);
+        return Math.floor(MAX_BUFFER_BYTES / EDGE_BYTES);
     }
 
     protected limitDescription(what: 'nodes' | 'edges'): string {
@@ -240,29 +240,32 @@ export class GLRenderer extends BaseRenderer {
         return buffer;
     }
 
-    /** Edge instance attributes (as on WebGPU): ends (2 × u32), color (rgba8, normalized) */
+    /** Edge instance attributes (as on WebGPU): ends (2 × u32), color (rgba8, normalized), style (u32) */
     private edgeAttributes(vao: WebGLVertexArrayObject | null, buffer: WebGLBuffer | null): void {
         const gl = this.gl!;
         gl.bindVertexArray(vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
         gl.enableVertexAttribArray(0);
-        gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 12, 0);
+        gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, EDGE_BYTES, 0);
         gl.vertexAttribDivisor(0, 1);
         gl.enableVertexAttribArray(1);
-        gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 12, 8);
+        gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, EDGE_BYTES, 8);
         gl.vertexAttribDivisor(1, 1);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, EDGE_BYTES, 12);
+        gl.vertexAttribDivisor(2, 1);
         gl.bindVertexArray(null);
     }
 
     protected allocEdgeBuffer(cap: number): void {
         this.gl!.deleteBuffer(this.edgesBuffer);
-        this.edgesBuffer = this.buffer(cap * 12);
+        this.edgesBuffer = this.buffer(cap * EDGE_BYTES);
         this.edgeAttributes(this.edgeVAO, this.edgesBuffer);
     }
 
     protected allocCurveBuffer(cap: number): void {
         this.gl!.deleteBuffer(this.curvesBuffer);
-        this.curvesBuffer = this.buffer(cap * 12);
+        this.curvesBuffer = this.buffer(cap * EDGE_BYTES);
         this.edgeAttributes(this.curveVAO, this.curvesBuffer);
     }
 
@@ -311,19 +314,19 @@ export class GLRenderer extends BaseRenderer {
     }
 
     protected writeEdges(first: number, count: number): void {
-        this.write(this.edgesBuffer, first * 12, this.edgeData, first * 3, count * 3);
+        this.write(this.edgesBuffer, first * EDGE_BYTES, this.edgeData, first * EDGE_WORDS, count * EDGE_WORDS);
     }
 
     protected writeCurves(first: number, count: number): void {
-        this.write(this.curvesBuffer, first * 12, this.curveData, first * 3, count * 3);
+        this.write(this.curvesBuffer, first * EDGE_BYTES, this.curveData, first * EDGE_WORDS, count * EDGE_WORDS);
     }
 
     protected writeEdgeColor(slot: number): void {
-        this.write(this.edgesBuffer, slot * 12 + 8, this.edgeData, slot * 3 + 2, 1);
+        this.write(this.edgesBuffer, slot * EDGE_BYTES + 8, this.edgeData, slot * EDGE_WORDS + 2, 1);
     }
 
     protected writeCurveColor(k: number): void {
-        this.write(this.curvesBuffer, k * 12 + 8, this.curveData, k * 3 + 2, 1);
+        this.write(this.curvesBuffer, k * EDGE_BYTES + 8, this.curveData, k * EDGE_WORDS + 2, 1);
     }
 
     // =========================================================
@@ -353,6 +356,7 @@ export class GLRenderer extends BaseRenderer {
             gl.uniform1f(u.u_edgeOpacity, uniforms[14]);
             gl.uniform1f(u.u_edgeWidth, uniforms[16]);
             gl.uniform1f(u.u_arrows, uniforms[17]);
+            gl.uniform1f(u.u_pixelRatio, uniforms[19]);
         }
     }
 

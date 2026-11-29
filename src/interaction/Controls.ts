@@ -412,9 +412,14 @@ export class InteractionController {
         const halfWidth = this.edgeWidth > 0
             ? this.edgeWidth * 0.5 * pxRatio * worldPerPx
             : Math.max(1.25 * worldPerPx, this.nodeScale * 0.01);
-        const tolerance = halfWidth + 3 * worldPerPx;
-
         const graph = this.graph;
+        const slack = 3 * worldPerPx;
+        // Edges with their own width are picked by it (the widest one
+        // set decides the quick reject)
+        const ownHalf = (e: number) => graph.edgeWidthOf(e) * 0.5 * pxRatio * worldPerPx;
+        const maxHalf = Math.max(halfWidth, graph.maxEdgeWidth * 0.5 * pxRatio * worldPerPx);
+        const tolerance = maxHalf + slack;
+
         const pos = graph.positions;
         const idx = graph.edgeIndices;
         const lanes = graph.edgeLanes();
@@ -449,6 +454,9 @@ export class InteractionController {
                     wy < Math.min(ay, by) - tolerance || wy > Math.max(ay, by) + tolerance) continue;
                 dist = distanceToSegment(wx, wy, ax, ay, bx, by);
             }
+            // Within its own width (if it has one), or the common one
+            const own = graph.hasEdgeWidths ? ownHalf(e) : 0;
+            if (dist > (own > 0 ? own : halfWidth) + slack) continue;
             if (dist < bestDist) {
                 bestDist = dist;
                 best = e;

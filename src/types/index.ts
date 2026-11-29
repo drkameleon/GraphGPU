@@ -67,10 +67,26 @@ export interface Edge {
     readonly target: NodeId;
     readonly weight: number;
     readonly properties: Record<string, unknown>;
+    /** Its own width (CSS px), opacity and dash pattern, where set */
+    readonly width?: number;
+    readonly opacity?: number;
+    readonly dash?: EdgeDash;
+}
+
+/** Dash patterns (scaled with the line width) */
+export type EdgeDash = 'solid' | 'dashed' | 'dotted' | 'dash-dot';
+
+/** An edge's own appearance; null (or left out) goes back to the default */
+export interface EdgeStyle {
+    /** Line width in CSS px (default: the edgeWidth option / node-scaled) */
+    width?: number | null;
+    /** 0-1 (default: the edgeOpacity option) */
+    opacity?: number | null;
+    dash?: EdgeDash | null;
 }
 
 /** Minimal input to create an edge */
-export interface EdgeInput {
+export interface EdgeInput extends EdgeStyle {
     tag: string;
     /** Unique external key (e.g. its database id) to look it up by */
     key?: string;

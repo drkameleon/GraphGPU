@@ -7,6 +7,7 @@
 // ============================================================
 
 import { PairIndex } from './PairIndex';
+import type { EdgeDash, EdgeStyle } from '../types';
 import type {
     NodeId, EdgeId, Node, Edge,
     NodeInput, EdgeInput,
@@ -20,6 +21,9 @@ import { seededRandom, hashPoint } from '../utils/random';
 // -----------------------------------------------------------
 
 const GROWTH_FACTOR = 2;
+
+/** Dash patterns, by their id in the packed edge style */
+const DASHES: EdgeDash[] = ['solid', 'dashed', 'dotted', 'dash-dot'];
 const DEFAULT_MAX_NODES = 4096;
 const DEFAULT_MAX_EDGES = 8192;
 
@@ -141,6 +145,11 @@ export class Graph {
 
     /** Bumped whenever a node or edge is hidden or shown */
     visibilityVersion: number = 0;
+
+    // --- Edge styles: width, opacity, dash (allocated once one is set) ---
+    // Per edge, packed as the renderer uses it: width × 16 (CSS px,
+    // 16 bits), opacity byte (0: default, else 1 + 254 × opacity), dash.
+    private edgeStyles: Uint32Array | null = null;
 
     // --- Lanes: edges sharing a pair of nodes are drawn apart ---
     // Per edge slot: 0 = straight, else curved (see PairIndex). Built
@@ -646,6 +655,10 @@ export class Graph {
             if (input.target !== input.source) this.adjAdd(input.target, id);
         }
         if (this.pairs) this.lanes![id] = this.pairs.take(input.source, input.target);
+        if (this.edgeStyles) this.edgeStyles[id] = 0;
+        if (input.width != null || input.opacity != null || (input.dash && input.dash !== 'solid')) {
+            this.setEdgeStyle(id, input);
+        }
 
         this.dirtyEdges = true;
         return id;
@@ -749,6 +762,7 @@ export class Graph {
             this.pairs.release(src, tgt, this.lanes![id]);
             this.lanes![id] = 0;
         }
+        if (this.edgeStyles) this.edgeStyles[id] = 0;
         if (this.hiddenEdges > 0 && this.edgeHidden![id]) {
             this.edgeHidden![id] = 0;
             this.hiddenEdges--;
@@ -908,7 +922,7 @@ export class Graph {
     /** Get an edge view */
     getEdge(id: EdgeId): Edge | null {
         if (id < 0 || id >= this.edgeCount || this.edgeTags[id] === undefined) return null;
-        return {
+        const edge: Edge = {
             id: this.edgeHandle(id),
             key: this.edgeKeys[id],
             tag: this.edgeTags[id],
@@ -917,6 +931,67 @@ export class Graph {
             weight: this.edgeWeights[id],
             properties: this.edgeProperties[id],
         };
+        // (only when it has a style: most don't, and this is a hot path)
+        return this.edgeStyles && this.edgeStyles[id] !== 0 ? Object.assign(edge, this.getEdgeStyle(id)) : edge;
+    }
+
+    // --- Edge styles ---
+
+    /**
+     * Set (parts of) an edge's own width, opacity and dash; null goes
+     * back to the default, left out stays as it is
+     */
+    setEdgeStyle(id: EdgeId, style: EdgeStyle): void {
+        if (!this.isEdgeActive(id)) return;
+        let word = this.edgeStyles?.[id] ?? 0;
+        if (style.width !== undefined) {
+            const w = style.width === null ? 0 : Math.min(0xFFFF, Math.max(1, Math.round(style.width * 16)));
+            word = (word & ~0xFFFF) | w;
+            this.maxEdgeWidth = Math.max(this.maxEdgeWidth, w / 16);
+        }
+        if (style.opacity !== undefined) {
+            const o = style.opacity === null ? 0 : 1 + Math.round(Math.min(1, Math.max(0, style.opacity)) * 254);
+            word = (word & ~(0xFF << 16)) | (o << 16);
+        }
+        if (style.dash !== undefined) {
+            const d = style.dash === null ? 0 : Math.max(0, DASHES.indexOf(style.dash));
+            word = (word & ~(0xF << 24)) | (d << 24);
+        }
+        word >>>= 0;
+        if (word === (this.edgeStyles?.[id] ?? 0)) return;
+        this.edgeStyles ??= new Uint32Array(this.edgeCapacity);
+        this.edgeStyles[id] = word;
+        this.markEdge(id);
+        this.dirtyEdges = true;
+    }
+
+    /** An edge's own style (only what's set) */
+    getEdgeStyle(id: EdgeId): { width?: number; opacity?: number; dash?: EdgeDash } {
+        const word = this.edgeStyles?.[id] ?? 0;
+        if (word === 0) return {};
+        const style: { width?: number; opacity?: number; dash?: EdgeDash } = {};
+        if (word & 0xFFFF) style.width = (word & 0xFFFF) / 16;
+        if ((word >>> 16) & 0xFF) style.opacity = (((word >>> 16) & 0xFF) - 1) / 254;
+        if ((word >>> 24) & 0xF) style.dash = DASHES[(word >>> 24) & 0xF];
+        return style;
+    }
+
+    /** An edge's packed style word (0: all defaults), for the renderer */
+    edgeStyleWord(id: EdgeId): number {
+        return this.edgeStyles?.[id] ?? 0;
+    }
+
+    /** Whether any edge has its own style (to skip per-edge lookups when none does) */
+    get hasEdgeWidths(): boolean {
+        return this.edgeStyles !== null;
+    }
+
+    /** The widest own edge width set so far, CSS px (an upper bound, for picking) */
+    maxEdgeWidth: number = 0;
+
+    /** An edge's own width (CSS px), or 0 for the default */
+    edgeWidthOf(id: EdgeId): number {
+        return ((this.edgeStyles?.[id] ?? 0) & 0xFFFF) / 16;
     }
 
     /** Check if an edge ID is active */
@@ -1058,6 +1133,8 @@ export class Graph {
         this.nodeAdj = null;
         this.pairs = null;
         this.lanes = null;
+        this.edgeStyles = null;
+        this.maxEdgeWidth = 0;
         this.nodeHidden = null;
         this.edgeHidden = null;
         this.hiddenNodes = 0;
@@ -1147,6 +1224,7 @@ export class Graph {
         this.edgeCustomColor = growBuffer(this.edgeCustomColor, newCapacity);
         if (this.edgeHidden) this.edgeHidden = growBuffer(this.edgeHidden, newCapacity);
         if (this.lanes) this.lanes = growBuffer(this.lanes, newCapacity);
+        if (this.edgeStyles) this.edgeStyles = growBuffer(this.edgeStyles, newCapacity);
         this.edgeTags.length = newCapacity;
         this.edgeProperties.length = newCapacity;
         this.edgeCapacity = newCapacity;

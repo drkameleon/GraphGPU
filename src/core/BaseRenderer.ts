@@ -41,6 +41,13 @@ const NODE_HIDDEN = 2;
 const NODE_HOVERED = 4;
 const NODE_HIGHLIGHTED = 8;
 
+/**
+ * Edge instances: [src | lane << 26, tgt, color (alpha byte: flags), style]
+ * (style: width × 16 CSS px, opacity byte, dash; see Graph.setEdgeStyle)
+ */
+export const EDGE_WORDS = 4;
+export const EDGE_BYTES = EDGE_WORDS * 4;
+
 /** Per-edge flags, in its color's alpha byte (0: not drawn) */
 const EDGE_LIVE = 0x80;
 const EDGE_SELECTED = 1;
@@ -458,7 +465,7 @@ export abstract class BaseRenderer {
         const cap = Math.min(Math.max(capacity, 512), this.maxEdgeSlots());
         this.allocEdgeBuffer(cap);
         this.gpuEdgeCapacity = cap;
-        this.edgeData = new Uint32Array(cap * 3);
+        this.edgeData = new Uint32Array(cap * EDGE_WORDS);
         this.curveOf = new Int32Array(cap).fill(-1);
         this.curveCount = 0;
         this.edgesUploaded = false; // a fresh, empty buffer
@@ -555,17 +562,17 @@ export abstract class BaseRenderer {
             const slots: number[] = [];
             for (const i of edits!) {
                 if (i < edgeCount) slots.push(i);
-                else if (i < this.drawnEdges && data[i * 3 + 2] >>> 24 !== 0) {
+                else if (i < this.drawnEdges && data[i * EDGE_WORDS + 2] >>> 24 !== 0) {
                     // Removed from the tail: no longer drawn at all
                     visible--;
-                    data[i * 3] = data[i * 3 + 1] = data[i * 3 + 2] = 0;
+                    data.fill(0, i * EDGE_WORDS, (i + 1) * EDGE_WORDS);
                     this.placeCurve(i, false);
                 }
             }
             slots.sort((a, b) => a - b);
             for (const i of slots) {
                 // Slots past the old extent hold nothing drawn
-                const was = i < this.drawnEdges && data[i * 3 + 2] >>> 24 !== 0 ? 1 : 0;
+                const was = i < this.drawnEdges && data[i * EDGE_WORDS + 2] >>> 24 !== 0 ? 1 : 0;
                 visible += this.packEdge(i) - was;
             }
             // One write per run of consecutive slots
@@ -595,14 +602,14 @@ export abstract class BaseRenderer {
                 k = this.curveCount++;
                 if (this.curveSlots.length <= k) {
                     this.curveSlots = growInt32(this.curveSlots, Math.max(64, k * 2));
-                    const data = new Uint32Array(this.curveSlots.length * 3);
+                    const data = new Uint32Array(this.curveSlots.length * EDGE_WORDS);
                     data.set(this.curveData);
                     this.curveData = data;
                 }
                 this.curveSlots[k] = i;
                 this.curveOf[i] = k;
             }
-            this.curveData.set(this.edgeData.subarray(i * 3, i * 3 + 3), k * 3);
+            this.curveData.set(this.edgeData.subarray(i * EDGE_WORDS, (i + 1) * EDGE_WORDS), k * EDGE_WORDS);
             this.markCurve(k);
         } else if (k >= 0) {
             // Swap-remove: the last entry takes its place
@@ -611,7 +618,7 @@ export abstract class BaseRenderer {
                 const moved = this.curveSlots[last];
                 this.curveSlots[k] = moved;
                 this.curveOf[moved] = k;
-                this.curveData.copyWithin(k * 3, last * 3, last * 3 + 3);
+                this.curveData.copyWithin(k * EDGE_WORDS, last * EDGE_WORDS, (last + 1) * EDGE_WORDS);
                 this.markCurve(k);
             }
             this.curveOf[i] = -1;
@@ -645,13 +652,14 @@ export abstract class BaseRenderer {
         const src = g.edgeIndices[i * 2];
         const tgt = g.edgeIndices[i * 2 + 1];
         const data = this.edgeData;
-        const o = i * 3;
+        const o = i * EDGE_WORDS;
         if (!g.isEdgeActive(i) || !g.isNodeActive(src) || !g.isNodeActive(tgt) ||
             (g.hasHidden && !g.isEdgeVisible(i))) {
             // Removed (or hidden): alpha 0 makes the shader skip it
             data[o] = 0;
             data[o + 1] = 0;
             data[o + 2] = 0;
+            data[o + 3] = 0;
             this.placeCurve(i, false);
             return 0;
         }
@@ -660,6 +668,7 @@ export abstract class BaseRenderer {
         data[o] = (src | (lane << 26)) >>> 0;
         data[o + 1] = tgt;
         data[o + 2] = packColor(c[i * 3], c[i * 3 + 1], c[i * 3 + 2], this.edgeFlags(i));
+        data[o + 3] = g.edgeStyleWord(i);
         // Lane 1+ and self-loops are drawn as curves, from the curve list
         this.placeCurve(i, lane !== 0 || src === tgt);
         return 1;
@@ -727,6 +736,7 @@ export abstract class BaseRenderer {
         edgeUniforms[16] = this.edgeWidth * this.pixelRatio; // device pixels
         edgeUniforms[17] = this.arrows ? 1 : 0;
         edgeUniforms[18] = dim;
+        edgeUniforms[19] = this.pixelRatio;
         edgeUniforms[20] = uniforms[17];
         edgeUniforms[21] = uniforms[18];
 
@@ -1014,14 +1024,14 @@ export abstract class BaseRenderer {
     protected patchEdgeColor(id: number): void {
         // Edges not uploaded yet (or this one is new): the upload picks it up
         if (!this.initialized || !this.edgesUploaded || id >= this.drawnEdges) return;
-        const word = this.edgeData[id * 3 + 2];
+        const word = this.edgeData[id * EDGE_WORDS + 2];
         if (word >>> 24 === 0) return; // removed slot
         const c = this.graph.edgeColors;
-        this.edgeData[id * 3 + 2] = packColor(c[id * 3], c[id * 3 + 1], c[id * 3 + 2], this.edgeFlags(id));
+        this.edgeData[id * EDGE_WORDS + 2] = packColor(c[id * 3], c[id * 3 + 1], c[id * 3 + 2], this.edgeFlags(id));
         this.writeEdgeColor(id);
         const k = this.curveOf[id];
         if (k >= 0 && k < this.gpuCurveCapacity) {
-            this.curveData[k * 3 + 2] = this.edgeData[id * 3 + 2];
+            this.curveData[k * EDGE_WORDS + 2] = this.edgeData[id * EDGE_WORDS + 2];
             this.writeCurveColor(k);
         }
     }
