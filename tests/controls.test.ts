@@ -619,6 +619,27 @@ describe('InteractionController: box selection', () => {
         expect(controls.getSelectedNodes().size).toBe(0);
     });
 
+    it('lines the box up with the canvas inside its container', () => {
+        const container = document.createElement('div');
+        container.style.position = 'relative';
+        document.body.appendChild(container);
+        container.appendChild(canvas);
+        const rect = (left: number, top: number, width: number, height: number) => ({
+            left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}),
+        } as DOMRect);
+        vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(rect(10, 5, 1000, 800));
+        // A toolbar left of the canvas: it starts 120px into the container
+        vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(rect(130, 25, W, H));
+        withLasso();
+        fire('pointerdown', 130 + 240, 25 + 140, { shiftKey: true });
+        fire('pointermove', 130 + 280, 25 + 200, { shiftKey: true });
+        const box = container.querySelector('div')!;
+        expect([box.style.left, box.style.top]).toEqual([`${120 + 240}px`, `${20 + 140}px`]);
+        expect([box.style.width, box.style.height]).toEqual(['40px', '60px']);
+        fire('pointerup', 130 + 280, 25 + 200, { shiftKey: true });
+        container.remove();
+    });
+
     it('pans as usual when lasso is off', () => {
         const log = record('canvas:pan', 'node:select');
         fire('pointerdown', 100, 100, { shiftKey: true });

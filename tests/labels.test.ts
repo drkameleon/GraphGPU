@@ -220,3 +220,61 @@ describe('Label options', () => {
         expect((await nodeLabels({ visibleAtZoom: 5 }, 6)).length).toBeGreaterThan(0);
     });
 });
+
+describe('Label overlay placement', () => {
+    /** A canvas at (canvasLeft, canvasTop) on the page, in a container at (10, 5) */
+    async function placed(canvasLeft: number, canvasTop: number, containerStyle = '') {
+        const container = document.createElement('div');
+        container.style.cssText = containerStyle;
+        document.body.appendChild(container);
+        vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({
+            left: 10, top: 5, right: 1010, bottom: 805, width: 1000, height: 800, x: 10, y: 5, toJSON: () => ({}),
+        } as DOMRect);
+        const graph = new Graph();
+        graph.addNode({ tag: 'n', properties: { name: 'a' }, size: 30 });
+        const canvas = document.createElement('canvas');
+        container.appendChild(canvas);
+        vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+            left: canvasLeft, top: canvasTop, right: canvasLeft + 400, bottom: canvasTop + 300,
+            width: 400, height: 300, x: canvasLeft, y: canvasTop, toJSON: () => ({}),
+        } as DOMRect);
+        Object.defineProperty(canvas, 'clientWidth', { value: 400 });
+        Object.defineProperty(canvas, 'clientHeight', { value: 300 });
+        installFakeWebGPU(canvas);
+        const renderer = new Renderer(graph, { canvas, pixelRatio: 1, nodeSize: 6 });
+        await renderer.init();
+        renderer.initLabelOverlay();
+        renderer.renderFrame(0);
+        const overlay = container.querySelectorAll('canvas')[1];
+        return { container, canvas, renderer, overlay };
+    }
+
+    it('covers the canvas, not the whole container', async () => {
+        // e.g. a toolbar left of the canvas, padding on the container
+        const { overlay } = await placed(130, 25);
+        expect([overlay.style.left, overlay.style.top]).toEqual(['120px', '20px']);
+        expect([overlay.style.width, overlay.style.height]).toEqual(['400px', '300px']);
+    });
+
+    it('follows the canvas when it moves', async () => {
+        const { canvas, renderer, overlay } = await placed(130, 25);
+        vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+            left: 60, top: 45, right: 460, bottom: 345, width: 400, height: 300, x: 60, y: 45, toJSON: () => ({}),
+        } as DOMRect);
+        renderer.renderFrame(16);
+        expect([overlay.style.left, overlay.style.top]).toEqual(['50px', '40px']);
+    });
+
+    it("restores the container's position on destroy()", async () => {
+        const { container, renderer } = await placed(10, 5);
+        expect(container.style.position).toBe('relative');
+        renderer.destroy();
+        expect(container.style.position).toBe('');
+
+        // ...and leaves one it didn't set alone
+        const other = await placed(10, 5, 'position: absolute');
+        expect(other.container.style.position).toBe('absolute');
+        other.renderer.destroy();
+        expect(other.container.style.position).toBe('absolute');
+    });
+});
