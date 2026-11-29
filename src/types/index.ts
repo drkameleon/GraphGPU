@@ -129,6 +129,9 @@ export interface GraphGPUOptions {
     /** Fixed edge width in CSS pixels (default: scales with node size) */
     edgeWidth?: number;
 
+    /** Arrowheads at the target end of edges, for directed graphs. Default: false */
+    arrows?: boolean;
+
     /** Active color palette */
     palette?: Palette | string;
 

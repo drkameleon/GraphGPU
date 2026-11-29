@@ -212,6 +212,33 @@ const gone = await sample(0, 0.6);
 check('removed edge is not drawn', isBackground(gone), fmt(gone));
 
 // -----------------------------------------------------------
+// Arrowheads: at the target's circle, wider than the line
+// -----------------------------------------------------------
+
+{
+    const arrowed = graph.addEdge({ tag: 'link', source: a, target: b });
+    graph.edgeColors.set([0, 1, 0], arrowed * 3);
+    graph.invalidateEdges();
+    // Node b at (0.6, 0.6), radius 0.06: the tip is at x = 0.54; 3px
+    // off the line, 7px before the tip, is inside the arrowhead only
+    const [x, y] = toPixel(0.54 - 7 / 128, 0.6);
+    renderer.renderFrame(46);
+    const plain = await readPixel(x, y - 3);
+    device.pushErrorScope('validation');
+    renderer.setArrows(true);
+    renderer.renderFrame(47);
+    const arrow = await readPixel(x, y - 3);
+    const beyond = await readPixel(...toPixel(0.6, 0.6 + 0.08));
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('arrowheads have no validation errors', err === null, err?.message);
+    check('arrowheads are drawn at the target', isBackground(plain) && arrow[1] > 150, `${fmt(plain)} → ${fmt(arrow)}`);
+    check('nothing past the target', isBackground(beyond), fmt(beyond));
+    renderer.setArrows(false);
+    graph.removeEdge(arrowed);
+}
+
+// -----------------------------------------------------------
 // Parallel edges curve apart, self-loops loop
 // -----------------------------------------------------------
 
@@ -238,6 +265,15 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
     const loopPx = await sample(-0.6 + far * Math.SQRT1_2, 0.6 + far * Math.SQRT1_2);
     const opposite = await sample(-0.6 - far * Math.SQRT1_2, 0.6 - far * Math.SQRT1_2);
     check('self-loops are drawn next to their node', loopPx[1] > 100 && isBackground(opposite), `${fmt(loopPx)}, opposite ${fmt(opposite)}`);
+
+    // Curves and loops with arrowheads
+    device.pushErrorScope('validation');
+    renderer.setArrows(true);
+    renderer.renderFrame(51);
+    await device.queue.onSubmittedWorkDone();
+    const arrowErr = await device.popErrorScope();
+    check('curved arrowheads have no validation errors', arrowErr === null, arrowErr?.message);
+    renderer.setArrows(false);
 
     graph.removeEdge(there);
     graph.removeEdge(back);

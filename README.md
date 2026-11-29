@@ -107,6 +107,7 @@ new GraphGPU({
     maxEdges?: number,          // initial capacity (grows automatically), default: 8192
     autoResize?: boolean,       // follow canvas size changes, default: true
     edgeWidth?: number,         // fixed edge width in CSS px (default: scales with node size)
+    arrows?: boolean,           // arrowheads at edge targets (directed graphs), default: false
     seed?: number,              // initial positions of nodes added without x/y, default: 1 (same graph →
                                 // same picture; keyed nodes are placed by key, in any insertion order)
     layout?: LayoutOptions,     // defaults for every layout, e.g. { useWorker: true }; with a `type`
@@ -191,6 +192,8 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 | `setBackground(color)` | Change background color (any `ColorInput`; see-through with alpha < 1) |
 | `setNodeSize(size)` | Change node size at runtime |
 | `setEdgeOpacity(opacity)` | Change edge opacity at runtime |
+| `setEdgeWidth(px)` | Fixed edge width in CSS px (0: scale with node size) |
+| `setArrows(bool)` | Show/hide arrowheads at edge targets (tip on the target's circle) |
 | `setLabelsVisible(bool)` | Show or hide all labels (node + edge) |
 | `getTagColors()` | Get current tag→color assignments |
 | `requestRender()` | Redraw after changes the library can't detect (e.g. editing raw buffers) |

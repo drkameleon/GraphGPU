@@ -124,6 +124,7 @@ export class Renderer implements PositionTarget {
     private labelColor: string | null = null;
     private edgeUniforms = new Float32Array(EDGE_UNIFORM_SIZE / 4);
     private edgeWidth: number = 0; // CSS px, 0 = scale with nodes
+    private arrows: boolean = false;
 
     // Positions owned by the GPU layout (shared buffer, no CPU uploads)
     private externalPositions: boolean = false;
@@ -149,6 +150,7 @@ export class Renderer implements PositionTarget {
         this.nodeScale = options.nodeSize ?? 6;
         this.edgeOpacity = options.edgeOpacity ?? 0.12;
         this.edgeWidth = options.edgeWidth ?? 0;
+        this.arrows = options.arrows ?? false;
         this.labelsVisible = options.labels?.enabled ?? true;
         const labelColor = options.labels?.color;
         this.labelColor = labelColor === undefined ? null
@@ -1046,6 +1048,7 @@ export class Renderer implements PositionTarget {
         edgeUniforms[14] = this.edgeOpacity;
         edgeUniforms[15] = this.nodeScale;
         edgeUniforms[16] = this.edgeWidth * this.pixelRatio; // device pixels
+        edgeUniforms[17] = this.arrows ? 1 : 0;
         this.device.queue.writeBuffer(this.edgeUniformBuffer, 0, edgeUniforms);
 
         // Begin render pass
@@ -1078,11 +1081,13 @@ export class Renderer implements PositionTarget {
             pass.setPipeline(this.edgePipeline);
             pass.setBindGroup(0, this.edgeBindGroup);
             pass.setVertexBuffer(0, this.gpuEdges);
-            pass.draw(6, this.drawnEdges);
+            // A quad per edge, + a triangle for its arrowhead
+            const arrow = this.arrows ? 3 : 0;
+            pass.draw(6 + arrow, this.drawnEdges);
             if (this.curveCount > 0) {
                 pass.setPipeline(this.curvePipeline);
                 pass.setVertexBuffer(0, this.gpuCurves!);
-                pass.draw(6 * CURVE_SEGMENTS, this.curveCount);
+                pass.draw(6 * CURVE_SEGMENTS + arrow, this.curveCount);
             }
         }
 
@@ -1236,6 +1241,12 @@ export class Renderer implements PositionTarget {
     setEdgeWidth(width: number): void {
         this.invalidate();
         this.edgeWidth = Math.max(0, width);
+    }
+
+    /** Arrowheads at the target end of every edge */
+    setArrows(enabled: boolean): void {
+        this.invalidate();
+        this.arrows = enabled;
     }
 
     setEdgeOpacity(opacity: number): void {

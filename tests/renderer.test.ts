@@ -916,6 +916,31 @@ describe('Renderer: parallel edges and self-loops', () => {
     });
 });
 
+describe('Renderer: arrowheads', () => {
+    it('adds a triangle per edge when on (and costs nothing when off)', async () => {
+        g.link(2, 'again', 1);
+        g.link(4, 'self', 4);
+        await flushFrames(1);
+        expect(gpu.draws.slice(-3)).toEqual([[6, 11], [6 * 16, 2], [6, 10]]);
+        gpu.draws = [];
+        expect(await framesDrawn(1, () => g.setArrows(true))).toBe(1);
+        expect(gpu.draws).toEqual([[9, 11], [6 * 16 + 3, 2], [6, 10]]);
+    });
+
+    it('takes the arrows option', async () => {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        const h = new GraphGPU({ canvas: c, arrows: true });
+        h.link(h.put('n'), 'e', h.put('n'));
+        await h.init();
+        await flushFrames(1);
+        expect(gpu.draws).toContainEqual([9, 1]);
+        h.destroy();
+        c.remove();
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');
