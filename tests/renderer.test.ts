@@ -1121,6 +1121,47 @@ describe('Renderer: culling', () => {
     });
 });
 
+describe('Renderer: edge density', () => {
+    async function drawn(edgeDensity?: boolean | 'auto') {
+        await flushFrames(1); // (the shared graph's first frame)
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        const h = new GraphGPU({ canvas: c, edgeDensity, culling: false });
+        for (let i = 0; i < 10; i++) h.put('n');
+        for (let i = 1; i < 10; i++) h.link(i - 1, 'e', i);
+        h.link(3, 'loop', 3);
+        await h.init();
+        gpu.draws = [];
+        await flushFrames(1);
+        return { h, c };
+    }
+
+    it('adds the edges up in a pass of their own, then tone-maps them under the nodes', async () => {
+        const { h, c } = await drawn(true);
+        // Density pass: straight edges, curves; main pass: one triangle, nodes
+        expect(gpu.draws).toEqual([[6, 10], [6 * 16, 1], [3, 1], [6, 10]]);
+        expect(gpu.errors).toEqual([]);
+
+        // Off at runtime: the edges are drawn as usual again
+        gpu.draws = [];
+        h.setEdgeDensity(false);
+        await flushFrames(1);
+        expect(gpu.draws).toEqual([[6, 10], [6 * 16, 1], [6, 10]]);
+        h.destroy();
+        c.remove();
+    });
+
+    it("is off by default, and 'auto' leaves small graphs alone", async () => {
+        for (const mode of [undefined, 'auto'] as const) {
+            const { h, c } = await drawn(mode);
+            expect(gpu.draws).toEqual([[6, 10], [6 * 16, 1], [6, 10]]);
+            h.destroy();
+            c.remove();
+        }
+    });
+});
+
 describe('Renderer: GPU labels', () => {
     /** A 2D context for the glyph atlas: every glyph a 10 px wide block */
     function stubGlyphCanvas() {

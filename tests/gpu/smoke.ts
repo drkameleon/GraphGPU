@@ -543,6 +543,49 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
     graph.removeEdge(curved);
 }
 
+// Edge density: one edge as drawn; many stacked ones compressed, not
+// filled in; a selected one still solid
+{
+    const r = renderer as unknown as { edgeDensity: boolean | 'auto' };
+    renderer.setEdgeOpacity(0.2);
+    const lone = graph.addEdge({ tag: 'link', source: a, target: b });
+    graph.edgeColors.set([0, 1, 0], lone * 3);
+    const ends: number[] = [];
+    const stack: number[] = [];
+    for (let i = 0; i < 40; i++) {
+        const c = graph.addNode({ tag: 'd', x: -0.5, y: -0.5, size: 0.5 });
+        const d = graph.addNode({ tag: 'd', x: 0.5, y: -0.5, size: 0.5 });
+        ends.push(c, d);
+        const id = graph.addEdge({ tag: 'link', source: c, target: d });
+        graph.edgeColors.set([0, 1, 0], id * 3);
+        stack.push(id);
+    }
+    graph.invalidateEdges();
+    const look = async (t: number) => {
+        renderer.renderFrame(t);
+        return [(await sample(0, 0.6))[1], (await sample(0, -0.5))[1]];
+    };
+    const [lonePlain, stackPlain] = await look(66);
+    device.pushErrorScope('validation');
+    r.edgeDensity = true;
+    const [loneDense, stackDense] = await look(67);
+    renderer.setEdgeSelection(stack[7], true);
+    const [, selectedDense] = await look(68);
+    const hue = await sample(0, -0.5);
+    renderer.setEdgeSelection(stack[7], false);
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('edge density: one edge looks as drawn', Math.abs(loneDense - lonePlain) <= 8, `${lonePlain} vs ${loneDense}`);
+    check('edge density: stacked edges are compressed, not filled in',
+        stackPlain > 240 && stackDense < stackPlain - 40 && stackDense > loneDense + 40, `plain ${stackPlain}, density ${stackDense}, one ${loneDense}`);
+    check('edge density: selected edges stay solid', selectedDense > 240 && hue[0] < 40 && hue[2] < 40, fmt(hue));
+    check('edge density has no validation errors', err === null, err?.message);
+    r.edgeDensity = false;
+    renderer.setEdgeOpacity(1);
+    for (const id of ends) graph.removeNode(id);
+    graph.removeEdge(lone);
+}
+
 // GPU picking: exactly what's drawn
 {
     device.pushErrorScope('validation');

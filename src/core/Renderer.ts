@@ -9,7 +9,7 @@
 // ============================================================
 
 import type { PositionTarget } from '../layout/GPUForceLayout';
-import { NODE_SHADER, EDGE_SHADER, CULL_SHADER, QUERY_SHADER, LABEL_SHADER } from '../shaders';
+import { NODE_SHADER, EDGE_SHADER, CULL_SHADER, QUERY_SHADER, LABEL_SHADER, DENSITY_SHADER } from '../shaders';
 import { GlyphAtlas } from './GlyphAtlas';
 import { parseColor } from '../utils/color';
 import { CURVE_SEGMENTS } from './EdgeCurves';
@@ -52,11 +52,24 @@ const INDIRECT_STRIDE = 256;
 /** Waits between attempts to get a new device after a device loss, ms */
 const RECOVERY_DELAYS = [0, 250, 1000, 4000];
 
+/** edgeDensity 'auto': drawn as density from this many edges */
+const DENSITY_MIN = 100_000;
+
 export class Renderer extends BaseRenderer implements PositionTarget {
     private device!: GPUDevice;
     private context!: GPUCanvasContext;
     private format!: GPUTextureFormat;
     private msaaTexture: GPUTexture | null = null;
+
+    // Edge density (edgeDensity): the edges added up into two
+    // textures, then tone-mapped in the main pass
+    private edgeDensityPipeline!: GPURenderPipeline;
+    private curveDensityPipeline!: GPURenderPipeline;
+    private densityPipeline!: GPURenderPipeline;
+    private densityBindGroupLayout!: GPUBindGroupLayout;
+    private densityTargets: [GPUTexture, GPUTexture] | null = null;
+    private densitySize: [number, number] = [0, 0];
+    private densityBindGroup: GPUBindGroup | null = null;
 
     // Pipelines
     private nodePipeline!: GPURenderPipeline;
@@ -207,6 +220,8 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         // Forget all GPU-side state
         this.forgetGPUState();
         this.msaaTexture = null;
+        this.densityTargets = null;
+        this.densityBindGroup = null;
         this.gpuCurves = null;
         this.visibleCurveList = null;
         this.cullMarks = [null, null, null];
@@ -485,6 +500,42 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         });
         this.edgePickPipeline = edgePickPipeline('vs_edge');
         this.curvePickPipeline = edgePickPipeline('vs_curve');
+
+        // Edge density: the same vertices, added up (sums) and kept at
+        // their strongest (peaks), no MSAA; then one triangle tone-maps
+        // them in the main pass
+        const add: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
+        const peak: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' };
+        const edgeDensityPipeline = (entryPoint: string) => this.device.createRenderPipeline({
+            layout: edgeLayout,
+            vertex: { module: edgeModule, entryPoint, buffers: [] },
+            fragment: {
+                module: edgeModule,
+                entryPoint: 'fs_edge_density',
+                targets: [
+                    { format: 'rgba16float', blend: { color: add, alpha: add } },
+                    { format: 'r16float', blend: { color: peak, alpha: peak } },
+                ],
+            },
+            primitive: { topology: 'triangle-list' },
+        });
+        this.edgeDensityPipeline = edgeDensityPipeline('vs_edge');
+        this.curveDensityPipeline = edgeDensityPipeline('vs_curve');
+        const densityModule = this.device.createShaderModule({ code: DENSITY_SHADER });
+        this.densityBindGroupLayout = this.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+                { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+                { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+            ],
+        });
+        this.densityPipeline = this.device.createRenderPipeline({
+            layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.densityBindGroupLayout] }),
+            vertex: { module: densityModule, entryPoint: 'vs_density', buffers: [] },
+            fragment: { module: densityModule, entryPoint: 'fs_density', targets: [{ format: this.format, blend: blendState }] },
+            primitive: { topology: 'triangle-list' },
+            multisample: { count: sampleCount },
+        });
 
         // --- Uniform buffers ---
         this.nodeUniformBuffer = this.device.createBuffer({
@@ -832,8 +883,12 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.device.queue.writeBuffer(this.nodeUniformBuffer, 0, this.nodeUniforms);
         this.device.queue.writeBuffer(this.edgeUniformBuffer, 0, this.edgeUniforms);
 
+        const density = this.visibleEdges > 0 && (this.edgeDensity === true ||
+            (this.edgeDensity === 'auto' && this.drawnEdges + this.curveCount >= DENSITY_MIN));
+
         const encoder = this.device.createCommandEncoder();
         if (culled) this.cull(encoder, nodeCount, arrow);
+        if (density) this.drawDensity(encoder, culled, arrow);
 
         const colorAttachment: GPURenderPassColorAttachment = this.antialias
             ? {
@@ -858,17 +913,12 @@ export class Renderer extends BaseRenderer implements PositionTarget {
 
         // Draw edges first (behind nodes) - 6 verts per quad (+ 3 for an
         // arrowhead), instanced; culled: as many as the pass kept
-        if (this.visibleEdges > 0) {
-            pass.setPipeline(this.edgePipeline);
-            pass.setBindGroup(0, this.edgeBindGroup);
-            if (culled) pass.drawIndirect(this.indirect!, INDIRECT_STRIDE);
-            else pass.draw(6 + arrow, this.drawnEdges);
-            if (this.curveCount > 0) {
-                pass.setPipeline(this.curvePipeline);
-                pass.setBindGroup(0, this.curveBindGroup);
-                if (culled) pass.drawIndirect(this.indirect!, INDIRECT_STRIDE * 2);
-                else pass.draw(6 * CURVE_SEGMENTS + arrow, this.curveCount);
-            }
+        if (density) {
+            pass.setPipeline(this.densityPipeline);
+            pass.setBindGroup(0, this.densityBindGroup!);
+            pass.draw(3);
+        } else if (this.visibleEdges > 0) {
+            this.drawEdges(pass, this.edgePipeline, this.curvePipeline, culled, arrow);
         }
 
         // Draw nodes
@@ -899,6 +949,51 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         const timed = this.resolveTiming(encoder);
         this.device.queue.submit([encoder.finish()]);
         if (timed) this.readTiming();
+    }
+
+    /** The straight edges, then the curves (culled: as many as the culling pass kept) */
+    private drawEdges(pass: GPURenderPassEncoder, edges: GPURenderPipeline, curves: GPURenderPipeline, culled: boolean, arrow: number): void {
+        pass.setPipeline(edges);
+        pass.setBindGroup(0, this.edgeBindGroup);
+        if (culled) pass.drawIndirect(this.indirect!, INDIRECT_STRIDE);
+        else pass.draw(6 + arrow, this.drawnEdges);
+        if (this.curveCount > 0) {
+            pass.setPipeline(curves);
+            pass.setBindGroup(0, this.curveBindGroup);
+            if (culled) pass.drawIndirect(this.indirect!, INDIRECT_STRIDE * 2);
+            else pass.draw(6 * CURVE_SEGMENTS + arrow, this.curveCount);
+        }
+    }
+
+    /** Edge density: the edges added up into the density targets (canvas-sized) */
+    private drawDensity(encoder: GPUCommandEncoder, culled: boolean, arrow: number): void {
+        const width = this.canvas.width, height = this.canvas.height;
+        if (!this.densityTargets || this.densitySize[0] !== width || this.densitySize[1] !== height) {
+            for (const t of this.densityTargets ?? []) t.destroy();
+            const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+            const targets: [GPUTexture, GPUTexture] = [
+                this.device.createTexture({ size: { width, height }, format: 'rgba16float', usage }),
+                this.device.createTexture({ size: { width, height }, format: 'r16float', usage }),
+            ];
+            this.densityTargets = targets;
+            this.densitySize = [width, height];
+            this.densityBindGroup = this.device.createBindGroup({
+                layout: this.densityBindGroupLayout,
+                entries: [
+                    { binding: 0, resource: { buffer: this.edgeUniformBuffer } },
+                    { binding: 1, resource: targets[0].createView() },
+                    { binding: 2, resource: targets[1].createView() },
+                ],
+            });
+        }
+        const clear = { r: 0, g: 0, b: 0, a: 0 };
+        const pass = encoder.beginRenderPass({
+            colorAttachments: this.densityTargets.map((t) => ({
+                view: t.createView(), clearValue: clear, loadOp: 'clear' as const, storeOp: 'store' as const,
+            })),
+        });
+        this.drawEdges(pass, this.edgeDensityPipeline, this.curveDensityPipeline, culled, arrow);
+        pass.end();
     }
 
     // =========================================================
@@ -1388,6 +1483,7 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.nodeUniformBuffer?.destroy();
         this.edgeUniformBuffer?.destroy();
         this.msaaTexture?.destroy();
+        for (const t of this.densityTargets ?? []) t.destroy();
         this.timing?.querySet.destroy();
         this.timing?.resolve.destroy();
         this.timing?.read.destroy();

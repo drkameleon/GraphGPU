@@ -1476,6 +1476,14 @@ export class GraphGPU {
     }
 
     /**
+     * Draw the edges as density (WebGPU): true, false or 'auto' (from
+     * 100 000 edges); see the `edgeDensity` option
+     */
+    setEdgeDensity(mode: boolean | 'auto'): void {
+        this.renderer.setEdgeDensity(mode);
+    }
+
+    /**
      * Change label options (merged into the current ones), e.g.
      * `setLabelOptions({ position: 'below', format: (n) => n.properties.title })`
      */

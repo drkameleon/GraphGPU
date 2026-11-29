@@ -77,6 +77,7 @@ setTimeout(() => g.fitView(), 2000);
 - **WebGPU-native rendering** — instanced draw calls, MSAA, SDF circles for nodes, anti-aliased edge quads
 - **Render on demand** — frames are only drawn when something changes: an idle graph costs nothing
 - **GPU culling** — on big graphs, a compute pass keeps just what's on screen (in order, so nothing flickers) and the draws only cover that: zoomed into a corner of a huge graph, the cost follows what you see
+- **Edge density** — optionally (`edgeDensity`), edges add up per pixel and are tone-mapped instead of drawn over each other, so a zoomed-out hairball keeps its structure instead of filling in
 - **Physics** — gravitational repulsion, Hooke spring edges, central gravity, viscous damping
 - **Dual layout engines** — CPU force layout with Barnes-Hut O(n log n) repulsion (optionally in a Web Worker, off the main thread), GPU compute shaders for large graphs (Barnes-Hut too, writing straight into the render buffers, no per-frame copies); `startLayout()` picks the GPU for 5000+ nodes when WebGPU is there (`layout.engine`)
 - **Multigraphs** — parallel edges (either direction) curve apart, self-loops loop next to their node; picking and edge labels follow the curves
@@ -110,6 +111,7 @@ new GraphGPU({
     maxEdges?: number,          // initial capacity (grows automatically), default: 8192
     autoResize?: boolean,       // follow canvas size changes, default: true
     culling?: boolean | 'auto', // WebGPU: draw only what's on screen (default 'auto': from 20k nodes + edges)
+    edgeDensity?: boolean | 'auto', // WebGPU: draw edges as tone-mapped density (default false; 'auto': from 100k edges)
     edgeWidth?: number,         // fixed edge width in CSS px (default: scales with node size)
     arrows?: boolean,           // arrowheads at edge targets (directed graphs), default: false
     seed?: number,              // initial positions of nodes added without x/y, default: 1 (same graph →
@@ -246,6 +248,7 @@ Camera moves take `{ animate: ms }` (or `true`: 400 ms) to get there smoothly (e
 | `setBackground(color)` | Change background color (any `ColorInput`; see-through with alpha < 1) |
 | `setNodeSize(size)` | Change node size at runtime |
 | `setEdgeOpacity(opacity)` | Change edge opacity at runtime |
+| `setEdgeDensity(mode)` | Draw edges as density (`true`, `false`, `'auto'`; WebGPU) |
 | `setNodeSizeLimits(min, max?)` | Keep nodes within these on-screen radii (CSS px, 0: none) |
 | `setEdgeWidth(px)` | Fixed edge width in CSS px (0: scale with node size) |
 | `setArrows(bool)` | Show/hide arrowheads at edge targets (tip on the target's circle) |

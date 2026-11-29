@@ -155,6 +155,8 @@ export abstract class BaseRenderer {
     protected pixelRatio: number;
     protected nodeScale: number;
     protected edgeOpacity: number;
+    /** Draw the edges as density (WebGPU): always, never, or for big graphs */
+    protected edgeDensity: boolean | 'auto';
     protected backgroundColor: [number, number, number, number];
     protected antialias: boolean;
 
@@ -236,6 +238,7 @@ export abstract class BaseRenderer {
         this.pixelRatio = options.pixelRatio ?? (window.devicePixelRatio || 1);
         this.nodeScale = options.nodeSize ?? 6;
         this.edgeOpacity = options.edgeOpacity ?? 0.12;
+        this.edgeDensity = options.edgeDensity ?? false;
         this.edgeWidth = options.edgeWidth ?? 0;
         this.arrows = options.arrows ?? false;
         this.minNodeSize = Math.max(0, options.minNodeSize ?? DEFAULT_MIN_NODE_SIZE);
@@ -272,6 +275,7 @@ export abstract class BaseRenderer {
     adoptState(from: BaseRenderer): void {
         this.nodeScale = from.nodeScale;
         this.edgeOpacity = from.edgeOpacity;
+        this.edgeDensity = from.edgeDensity;
         this.edgeWidth = from.edgeWidth;
         this.arrows = from.arrows;
         this.minNodeSize = from.minNodeSize;
@@ -971,6 +975,11 @@ export abstract class BaseRenderer {
     setArrows(enabled: boolean): void {
         this.invalidate();
         this.arrows = enabled;
+    }
+
+    setEdgeDensity(mode: boolean | 'auto'): void {
+        this.edgeDensity = mode;
+        this.invalidate();
     }
 
     setEdgeOpacity(opacity: number): void {
