@@ -1121,6 +1121,41 @@ describe('Renderer: culling', () => {
     });
 });
 
+describe('Renderer: layout.engine', () => {
+    async function start(nodes: number, opts?: Parameters<GraphGPU['startLayout']>[0], engine?: 'auto' | 'cpu' | 'gpu') {
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        installFakeWebGPU(c);
+        const h = new GraphGPU({ canvas: c, layout: engine ? { engine } : undefined });
+        await h.init();
+        for (let i = 0; i < nodes; i++) h.put('n', {}, { x: i % 100, y: Math.floor(i / 100) });
+        const started: { gpu: boolean }[] = [];
+        h.on('layout:start', (e) => started.push(e.target as { gpu: boolean }));
+        h.startLayout(opts);
+        await flushFrames(1);
+        h.stopLayout();
+        h.destroy();
+        c.remove();
+        return started.map((e) => e.gpu);
+    }
+
+    it("'auto' runs big graphs on the GPU, small ones on the CPU", async () => {
+        expect(await start(6000)).toEqual([true]);
+        expect(await start(100)).toEqual([false]);
+    });
+
+    it('can be forced either way', async () => {
+        expect(await start(100, undefined, 'gpu')).toEqual([true]);
+        expect(await start(6000, undefined, 'cpu')).toEqual([false]);
+        expect(await start(6000, { engine: 'cpu' })).toEqual([false]);
+    });
+
+    it('keeps CPU-only settings on the CPU', async () => {
+        expect(await start(6000, { barnesHutTheta: 0.5 })).toEqual([false]);
+        expect(await start(6000, { useWorker: false })).toEqual([false]);
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');
