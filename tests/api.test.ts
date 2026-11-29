@@ -105,8 +105,17 @@ describe('GraphGPU: layout lifecycle', () => {
         flushFrames(3);
         expect(g.positions.subarray(0, 40)).toEqual(before);
 
-        // Script failed to load: carry on, on the main thread
+        // Script failed to load: tried once more, the fallback way...
         workers[0].listeners.error(new Event('error'));
+        expect(workers).toHaveLength(2);
+        expect(workers[1].url).toMatch(/^blob:/);
+        flushFrames(3);
+        expect(g.positions.subarray(0, 40)).toEqual(before);
+
+        // ...then carry on, on the main thread
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        workers[1].listeners.error(new Event('error'));
+        warn.mockRestore();
         flushFrames(3);
         expect(g.positions.subarray(0, 40)).not.toEqual(before);
         g.stopLayout();
