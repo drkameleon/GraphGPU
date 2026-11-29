@@ -300,11 +300,14 @@ fn springsAndGravity(i: u32, pos_i: vec2f) -> vec2f {
   // vis.js: springForce = springConstant * (springLength - distance) / distance
   let end = offsets[i + 1u];
   for (var e = offsets[i]; e < end; e++) {
-    let j = neighbors[e];
+    // (neighbor, spring strength factor from the edge's weight)
+    let spring = neighbors[e];
+    let j = spring.x;
     if (sizes[j] <= 0.0) { continue; }
+    let k = params.springConstant * bitcast<f32>(spring.y);
     let delta = pos_i - positions[j];
     let dist = max(length(delta), 0.0001);
-    force += delta * (params.springConstant * (params.springLength - dist) / dist);
+    force += delta * (k * (params.springLength - dist) / dist);
   }
   // vis.js: gravityForce = centralGravity / distance
   let toCenter = -pos_i;
@@ -334,8 +337,9 @@ ${FORCE_PARAMS}
 @group(0) @binding(0) var<uniform> params: ForceParams;
 @group(0) @binding(1) var<storage, read_write> positions: array<vec2f>;
 @group(0) @binding(2) var<storage, read_write> velocities: array<vec2f>;
-// Adjacency (CSR): node i's neighbors are neighbors[offsets[i] .. offsets[i + 1]]
-@group(0) @binding(3) var<storage, read> neighbors: array<u32>;
+// Adjacency (CSR): node i's neighbors are neighbors[offsets[i] .. offsets[i + 1]],
+// as (neighbor id, spring factor bits)
+@group(0) @binding(3) var<storage, read> neighbors: array<vec2u>;
 @group(0) @binding(4) var<storage, read> sizes: array<f32>;
 @group(0) @binding(5) var<storage, read_write> forces: array<vec2f>;
 @group(0) @binding(6) var<storage, read> offsets: array<u32>;
@@ -576,7 +580,7 @@ ${PAIR_DIRECTION}
 @group(0) @binding(0) var<uniform> params: ForceParams;
 @group(0) @binding(1) var<storage, read> positions: array<vec2f>;
 @group(0) @binding(2) var<storage, read> sizes: array<f32>;
-@group(0) @binding(3) var<storage, read> neighbors: array<u32>;
+@group(0) @binding(3) var<storage, read> neighbors: array<vec2u>;
 @group(0) @binding(4) var<storage, read> offsets: array<u32>;
 @group(0) @binding(5) var<storage, read_write> forces: array<vec2f>;
 @group(0) @binding(6) var<storage, read> cellStart: array<u32>;

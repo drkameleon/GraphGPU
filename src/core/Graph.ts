@@ -162,6 +162,9 @@ export class Graph {
     /** Bumped when edge colors change in bulk (e.g. palette switch) */
     edgeColorVersion: number = 0;
 
+    /** Bumped when an edge's weight changes (layouts re-read them) */
+    edgeWeightVersion: number = 0;
+
     /**
      * Position edits made while positions live on the GPU (GPU layout
      * running): node id → [x, y]. null when not tracking.
@@ -658,6 +661,7 @@ export class Graph {
     setEdgeWeight(id: EdgeId, weight: number): void {
         if (!this.isEdgeActive(id)) return;
         this.edgeWeights[id] = weight;
+        this.edgeWeightVersion++;
         this.dirtyEdges = true;
     }
 

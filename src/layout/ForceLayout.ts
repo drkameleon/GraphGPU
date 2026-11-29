@@ -17,7 +17,7 @@
 import type { LayoutOptions } from '../types';
 import type { Graph } from '../core/Graph';
 import { QuadTree, coincidentDirection } from './QuadTree';
-import { resolveLayoutOptions } from './options';
+import { resolveLayoutOptions, springFactor } from './options';
 
 export interface ForceLayoutConfig {
     // ── Repulsion (gravitational) ──
@@ -27,6 +27,7 @@ export interface ForceLayoutConfig {
     // ── Springs (edges) ──
     springLength: number;          // rest length of edge springs (vis.js: 95)
     springConstant: number;        // spring stiffness (vis.js: 0.04)
+    edgeWeightInfluence: number;   // stiffness × weight^influence (0 = ignore weights)
     // ── Central gravity ──
     centralGravity: number;        // pull toward origin (vis.js: 0.3)
     // ── Integration ──
@@ -48,6 +49,7 @@ const DEFAULTS: ForceLayoutConfig = {
     barnesHutTheta: 0.3,           // Barnes-Hut approximation (0 = brute-force)
     springLength: 0.2,             // short rest length → compact clusters
     springConstant: 0.06,          // moderate spring stiffness
+    edgeWeightInfluence: 1,        // stiffness proportional to edge weight
     centralGravity: 0.012,         // strong pull → keeps graph centered and compact
     damping: 0.18,                 // higher damping → smooth elastic settling
     timestep: 0.35,                // smaller steps → stable integration
@@ -108,7 +110,7 @@ export interface StabilizeOptions {
  * with these fields works too (e.g. the copy inside a Web Worker).
  */
 export type LayoutGraph = Pick<Graph,
-    'nodeSlots' | 'edgeSlots' | 'positions' | 'sizes' | 'edgeIndices' |
+    'nodeSlots' | 'edgeSlots' | 'positions' | 'sizes' | 'edgeIndices' | 'edgeWeights' |
     'isEdgeActive' | 'dirtyNodes' | 'dirtyEdges'>;
 
 export class ForceLayout {
@@ -148,6 +150,7 @@ export class ForceLayout {
             barnesHutTheta: opts?.barnesHutTheta ?? DEFAULTS.barnesHutTheta,
             springLength: opts?.springLength ?? DEFAULTS.springLength,
             springConstant: opts?.springConstant ?? DEFAULTS.springConstant,
+            edgeWeightInfluence: opts?.edgeWeightInfluence ?? DEFAULTS.edgeWeightInfluence,
             centralGravity: opts?.centralGravity ?? DEFAULTS.centralGravity,
             damping: opts?.damping ?? DEFAULTS.damping,
             timestep: opts?.timestep ?? DEFAULTS.timestep,
@@ -377,8 +380,11 @@ export class ForceLayout {
 
         // ── 2. Edge springs (Hooke's law) ──
         // vis.js: springForce = springConstant * (springLength - distance) / distance
+        // Stiffness scaled by the edge's weight (springFactor)
         const springK = cfg.springConstant;
         const springL = cfg.springLength;
+        const weights = this.graph.edgeWeights;
+        const influence = cfg.edgeWeightInfluence;
 
         for (let e = 0; e < edgeCount; e++) {
             if (!this.graph.isEdgeActive(e)) continue;
@@ -386,6 +392,8 @@ export class ForceLayout {
             const src = edgeIdx[e * 2];
             const tgt = edgeIdx[e * 2 + 1];
             if (sizes[src] <= 0 || sizes[tgt] <= 0) continue;
+            const k = influence === 0 ? springK : springK * springFactor(weights[e], influence);
+            if (k === 0) continue;
 
             const sx = src * 2, sy = sx + 1;
             const tx = tgt * 2, ty = tx + 1;
@@ -395,7 +403,7 @@ export class ForceLayout {
             const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 0.01);
 
             // Hooke's law with rest length
-            const springForce = springK * (springL - dist) / dist;
+            const springForce = k * (springL - dist) / dist;
             const fx = dx * springForce;
             const fy = dy * springForce;
 

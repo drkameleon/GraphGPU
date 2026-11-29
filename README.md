@@ -230,6 +230,7 @@ g.startLayout({
     barnesHutTheta: 0.3,           // 0 = exact O(n²), higher = faster approximation
     springLength: 0.2,             // edge rest length
     springConstant: 0.06,          // spring stiffness
+    edgeWeightInfluence: 1,        // stiffness × weight^influence (0 = ignore weights; capped at 50×)
     centralGravity: 0.012,         // pull toward center
     damping: 0.18,                 // velocity friction
     timestep: 0.35,                // integration step

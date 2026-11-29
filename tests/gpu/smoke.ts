@@ -301,6 +301,10 @@ layout.destroy();
     pg.addEdge({ tag: 'loop', source: 5, target: 5 });                  // self-loop (ignored)
     const removed = pg.addEdge({ tag: 'gone', source: 3, target: 4 });
     pg.removeEdge(removed);
+    // Weighted springs: stiffness × weight (0 = none, capped at 50)
+    let k = 0;
+    for (const id of pg.activeEdgeIds()) pg.setEdgeWeight(id, [1, 2.5, 0.3, 0, 80][k++ % 5]);
+    const factor = (id: number) => Math.min(Math.max(pg.edgeWeights[id], 0), 50);
 
     const x0 = Array.from(pg.positions.subarray(0, N * 2));
 
@@ -328,7 +332,7 @@ layout.destroy();
         if (a === b) continue;
         const dx = x0[a * 2] - x0[b * 2], dy = x0[a * 2 + 1] - x0[b * 2 + 1];
         const d = Math.max(Math.hypot(dx, dy), 0.0001);
-        const sf = P.K * (P.L - d) / d;
+        const sf = P.K * factor(id) * (P.L - d) / d;
         ref[a * 2] += dx * sf; ref[a * 2 + 1] += dy * sf;
         ref[b * 2] -= dx * sf; ref[b * 2 + 1] -= dy * sf;
     }
@@ -358,7 +362,7 @@ layout.destroy();
         for (let i = 1; i <= 150; i++) {
             const dx = x0[0] - x0[i * 2], dy = x0[1] - x0[i * 2 + 1];
             const d = Math.max(Math.hypot(dx, dy), 0.0001);
-            const sf = P.K * (P.L - d) / d;
+            const sf = P.K * factor(i - 1) * (P.L - d) / d;
             fx += dx * sf; fy += dy * sf;
         }
         return Math.hypot(fx, fy);

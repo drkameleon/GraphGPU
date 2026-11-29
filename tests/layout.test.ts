@@ -369,6 +369,59 @@ describe('ForceLayout: frame budget', () => {
     });
 });
 
+describe('ForceLayout: edge weights', () => {
+    /** Two nodes, one spring of `weight`, nothing else: distance after `ticks` */
+    function pair(weight: number, opts: object = {}, ticks = 1): number {
+        const g = new Graph();
+        g.addNode({ tag: 'n', x: -0.5, y: 0 });
+        g.addNode({ tag: 'n', x: 0.5, y: 0 });
+        g.addEdge({ tag: 'e', source: 0, target: 1, weight });
+        const layout = new ForceLayout(g, {
+            gravitationalConstant: 0, centralGravity: 0, maxVelocity: 1e9, ...opts,
+        });
+        layout.step(ticks);
+        return nodeDistance(g, 0, 1);
+    }
+
+    it('scales spring stiffness with the weight', () => {
+        // One tick from rest: displacement ∝ force ∝ k × weight
+        const pull = (w: number) => 1 - pair(w);
+        expect(pull(2) / pull(1)).toBeCloseTo(2, 5);
+        expect(pull(0.5) / pull(1)).toBeCloseTo(0.5, 5);
+    });
+
+    it('has no spring for a weight of 0 or less', () => {
+        expect(pair(0)).toBeCloseTo(1, 6);
+        expect(pair(-3)).toBeCloseTo(1, 6);
+    });
+
+    it('ignores weights with edgeWeightInfluence: 0, and takes powers of them otherwise', () => {
+        const pull = (w: number, influence: number) => 1 - pair(w, { edgeWeightInfluence: influence });
+        expect(pull(9, 0)).toBeCloseTo(pull(1, 0), 6);
+        expect(pull(9, 0.5) / pull(1, 0.5)).toBeCloseTo(3, 5);
+    });
+
+    it('stays stable with huge weights (capped)', () => {
+        const d = pair(1e9, {}, 300);
+        expect(Number.isFinite(d)).toBe(true);
+        // Settles near the rest length (0.2), with defaults otherwise
+        expect(pair(1e9, { maxVelocity: undefined }, 600)).toBeCloseTo(0.2, 1);
+    });
+
+    it('picks up weight changes', () => {
+        const g = new Graph();
+        g.addNode({ tag: 'n', x: -0.5, y: 0 });
+        g.addNode({ tag: 'n', x: 0.5, y: 0 });
+        const e = g.addEdge({ tag: 'e', source: 0, target: 1, weight: 0 });
+        const layout = new ForceLayout(g, { gravitationalConstant: 0, centralGravity: 0 });
+        layout.step(5);
+        expect(nodeDistance(g, 0, 1)).toBeCloseTo(1, 6);
+        g.setEdgeWeight(e, 1);
+        layout.step(5);
+        expect(nodeDistance(g, 0, 1)).toBeLessThan(0.99);
+    });
+});
+
 describe('ForceLayout: stabilize', () => {
     it('runs the same ticks as step(), without animation frames', async () => {
         const a = randomGraph(40, 60);
