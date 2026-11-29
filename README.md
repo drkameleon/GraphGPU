@@ -171,6 +171,27 @@ g.put('Movie', { title: 'Heat' }, { shape: 'square', icon: '🎬' });
 
 Icons and images are drawn once into a texture atlas (up to 512 different ones).
 
+#### Style rules
+
+`setStyle()` styles by tag (`'*'`: every tag; a tag's own rule wins over it), with constant values or values mapped from a property, like Neo4j Browser / Bloom. Rules apply to everything now and to whatever is added or changed later; anything set explicitly on a node or edge (`put`, `update`, `link`, `updateEdge`) wins, and setting it back to `null` hands it back to the rules.
+
+```typescript
+g.setStyle({
+    nodes: {
+        '*': { size: { property: 'pagerank', range: [4, 16] } },       // domain: fitted to the data
+        Person: { color: '#4c8eda', icon: '👤', caption: 'name' },
+        Company: { shape: 'square', color: { property: 'sector' } },   // a palette color per value
+        Account: { color: { property: 'risk', range: ['#2a9d8f', '#e63946'], domain: [0, 1] } },
+    },
+    edges: {
+        TRANSFER: { width: { property: 'amount', range: [1, 8] }, caption: (e) => `${e.properties.amount} EUR` },
+        SIMILAR: { dash: 'dashed', opacity: 0.4 },
+    },
+});
+```
+
+Nodes: `color`, `size`, `shape`, `icon`, `image`, `borderWidth`, `borderColor`, `caption` (label: a property name, or a function). Edges: `color`, `width`, `opacity`, `dash`, `caption`. Calling `setStyle()` again replaces the rules (and refits domains to the data).
+
 Hidden nodes and edges keep everything (ids, positions, properties, selection) but aren't drawn, labeled, picked or box-selected, and `fitView()` leaves them out: `g.filter((n) => n.tag !== 'Movie', (e) => e.tag === 'KNOWS')`. Hiding a node hides its edges. Layouts still move hidden nodes, so they come back in place.
 
 Node and edge ids are never reused: once a node is removed, its id stops working (calls with it are ignored, `link()` throws), even after a new node takes its place in the buffers. `getGraph()` works with buffer slots instead: convert with `graph.nodeSlot(id)` / `graph.nodeHandle(slot)`.

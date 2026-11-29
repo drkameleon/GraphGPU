@@ -369,6 +369,12 @@ export abstract class BaseRenderer {
     // Errors
     // =========================================================
 
+    /** Label text from style rules (undefined: the default label) */
+    nodeCaption?: (slot: number) => string | undefined;
+    edgeCaption?: (slot: number) => string | undefined;
+    /** Edge label texts of this frame's candidates */
+    protected labelTexts: string[] = [];
+
     /** Called on GPU errors (by the owner: options.onError / the error event) */
     onError?: (error: GraphGPUError) => void;
 
@@ -1305,8 +1311,12 @@ export abstract class BaseRenderer {
         let font = '';
 
         for (let eid = 0; eid < edgeSlots; eid++) {
-            const tag = graph.getEdgeTag(eid);
+            let tag = graph.getEdgeTag(eid);
             if (!tag) continue; // removed, or untagged
+            if (this.edgeCaption) {
+                tag = this.edgeCaption(eid) ?? tag;
+                if (!tag) continue;
+            }
             const src = edgeIndices[eid * 2];
             const tgt = edgeIndices[eid * 2 + 1];
             if (!graph.isNodeActive(src) || !graph.isNodeActive(tgt)) continue;
@@ -1374,6 +1384,7 @@ export abstract class BaseRenderer {
             info[o + 3] = labelOffset;
             cand[count] = eid;
             fonts[count] = font;
+            this.labelTexts[count] = tag;
             count++;
         }
 
@@ -1401,7 +1412,7 @@ export abstract class BaseRenderer {
                 if (dimming && !this.highlightedEdges.has(cand[i])) lctx.globalAlpha = DIM_OPACITY;
                 lctx.translate(info[o], info[o + 1]);
                 lctx.rotate(info[o + 2]);
-                lctx.fillText(graph.getEdgeTag(cand[i])!, 0, -info[o + 3]);
+                lctx.fillText(this.labelTexts[i], 0, -info[o + 3]);
                 lctx.restore();
             }
         }
@@ -1415,9 +1426,11 @@ export abstract class BaseRenderer {
             if (sx < -60 || sx > cw + 60 || sy < -60 || sy > ch + 60) continue;
 
             const props = graph.getNodeProperties(id)!;
-            const value = labelOpts?.property !== undefined
-                ? props[labelOpts.property]
-                : props.name ?? props.title ?? graph.getNodeTag(id);
+            const caption = this.nodeCaption?.(id);
+            const value = caption !== undefined ? caption
+                : labelOpts?.property !== undefined
+                    ? props[labelOpts.property]
+                    : props.name ?? props.title ?? graph.getNodeTag(id);
             if (value === undefined || value === null || value === '') continue;
             let label = String(value);
             const maxLength = labelOpts?.maxLength;

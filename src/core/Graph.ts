@@ -622,6 +622,11 @@ export class Graph {
     }
 
     /** Get node tag without allocating */
+    /** An edge's properties (undefined if there's no such edge) */
+    getEdgeProperties(id: EdgeId): Record<string, unknown> | undefined {
+        return this.isEdgeActive(id) ? this.edgeProperties[id] : undefined;
+    }
+
     getNodeTag(id: NodeId): string | undefined {
         return this.nodeTags[id];
     }
