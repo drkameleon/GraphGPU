@@ -988,8 +988,8 @@ exports[`Label overlay > draws the same labels: default zoom 1`] = `
     "fill": "rgba(160,155,175,0.85)",
     "font": "500 7.0069998806715015px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif",
     "text": "r",
-    "x": 685.14,
-    "y": 284.03,
+    "x": 743.26,
+    "y": 256.48,
   },
   {
     "angle": -1.11,

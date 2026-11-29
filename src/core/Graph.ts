@@ -6,6 +6,7 @@
 // Object accessors are compile-time only views.
 // ============================================================
 
+import { PairIndex } from './PairIndex';
 import type {
     NodeId, EdgeId, Node, Edge,
     NodeInput, EdgeInput,
@@ -129,6 +130,13 @@ export class Graph {
     // bulk-adding edges stays cheap. null = not built yet.
     // node id → its edge ids (plain arrays: much cheaper to build than Sets)
     private nodeAdj: (EdgeId[] | undefined)[] | null = null;
+
+    // --- Lanes: edges sharing a pair of nodes are drawn apart ---
+    // Per edge slot: 0 = straight, else curved (see PairIndex). Built
+    // on first use (by the renderer), maintained from then on; until
+    // then (e.g. no renderer), edges cost nothing extra.
+    private lanes: Uint8Array | null = null;
+    private pairs: PairIndex | null = null;
 
     // --- Color management ---
     readonly tagColors: TagColorMap;
@@ -620,6 +628,7 @@ export class Graph {
             this.adjAdd(input.source, id);
             if (input.target !== input.source) this.adjAdd(input.target, id);
         }
+        if (this.pairs) this.lanes![id] = this.pairs.take(input.source, input.target);
 
         this.dirtyEdges = true;
         return id;
@@ -719,6 +728,10 @@ export class Graph {
             this.adjRemove(src, id);
             if (tgt !== src) this.adjRemove(tgt, id);
         }
+        if (this.pairs) {
+            this.pairs.release(src, tgt, this.lanes![id]);
+            this.lanes![id] = 0;
+        }
 
         this.edgeIndices[id * 2] = 0;
         this.edgeIndices[id * 2 + 1] = 0;
@@ -756,6 +769,29 @@ export class Graph {
         for (const eid of edgeIds) {
             this.removeEdge(eid);
         }
+    }
+
+    // --- Lanes ---
+
+    /**
+     * Per edge slot, its lane between its two nodes: 0 for the first
+     * edge of a pair (drawn straight), 1, 2, ... for more edges between
+     * the same two nodes, either direction (drawn curved, alternating
+     * sides, further out each 2). Self-loops get lanes too (one loop
+     * each). Built on first call (O(edges)), kept up to date after.
+     */
+    edgeLanes(): Uint8Array {
+        if (!this.pairs || !this.lanes) {
+            const lanes = new Uint8Array(this.edgeCapacity);
+            const pairs = new PairIndex(this.liveEdges);
+            for (let id = 0; id < this.edgeCount; id++) {
+                if (this.edgeTags[id] === undefined) continue;
+                lanes[id] = pairs.take(this.edgeIndices[id * 2], this.edgeIndices[id * 2 + 1]);
+            }
+            this.lanes = lanes;
+            this.pairs = pairs;
+        }
+        return this.lanes;
     }
 
     // --- Adjacency index helpers ---
@@ -943,6 +979,8 @@ export class Graph {
         this.edgeColors.fill(0);
         this.edgeCustomColor.fill(0);
         this.nodeAdj = null;
+        this.pairs = null;
+        this.lanes = null;
         this.nodeTags.length = 0;
         this.nodeProperties.length = 0;
         this.edgeTags.length = 0;
@@ -1024,6 +1062,7 @@ export class Graph {
         this.edgeColors = growBuffer(this.edgeColors, newCapacity * 3);
         this.edgeGen = growBuffer(this.edgeGen, newCapacity);
         this.edgeCustomColor = growBuffer(this.edgeCustomColor, newCapacity);
+        if (this.lanes) this.lanes = growBuffer(this.lanes, newCapacity);
         this.edgeTags.length = newCapacity;
         this.edgeProperties.length = newCapacity;
         this.edgeCapacity = newCapacity;
