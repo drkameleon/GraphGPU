@@ -224,7 +224,13 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 
 #### Events
 
-`node:click` · `node:select` · `node:deselect` · `node:hover` · `node:hoverout` · `node:drag` · `node:dragstart` · `node:dragend` · `node:dblclick` · `edge:click` · `edge:select` · `edge:deselect` · `edge:hover` · `edge:hoverout` · `canvas:click` · `canvas:pan` · `canvas:zoom`
+`node:click` · `node:select` · `node:deselect` · `node:hover` · `node:hoverout` · `node:drag` · `node:dragstart` · `node:dragend` · `node:dblclick` · `node:contextmenu` · `edge:click` · `edge:dblclick` · `edge:contextmenu` · `edge:select` · `edge:deselect` · `edge:hover` · `edge:hoverout` · `canvas:click` · `canvas:dblclick` · `canvas:contextmenu` · `canvas:pan` · `canvas:zoom`
+
+Context menus come from a right click, or a long press on touch screens (500 ms without moving). The browser's own menu is only suppressed where someone listens:
+
+```typescript
+g.on('node:contextmenu', (e) => openMenu(e.target, e.x, e.y));
+```
 
 Pointer-driven events carry where the pointer is: `x`, `y` (CSS px from the canvas's top-left corner), `worldX`, `worldY`, and the DOM event as `originalEvent`, so a tooltip or menu needs no conversions:
 

@@ -40,6 +40,12 @@ interface DragState {
 /** Movement (in canvas pixels) before a press counts as a drag */
 const DRAG_THRESHOLD = 3;
 
+/** A touch held this long (without moving) is a long press: a context menu, ms */
+const LONG_PRESS_MS = 500;
+
+/** Movement (in canvas pixels) that cancels a long press */
+const LONG_PRESS_SLOP = 10;
+
 /** Zoom speed per wheel pixel: one ~100px mouse notch ≈ 1.16× */
 const WHEEL_ZOOM_SPEED = 0.0015;
 
@@ -104,6 +110,12 @@ export class InteractionController {
     private boundPointerLeave: (e: PointerEvent) => void;
     private boundWheel: (e: WheelEvent) => void;
     private boundDblClick: (e: MouseEvent) => void;
+    private boundContextMenu: (e: MouseEvent) => void;
+
+    /** A touch being held, to become a long press */
+    private longPress: { timer: ReturnType<typeof setTimeout>; pointerId: number; x: number; y: number; event: PointerEvent } | null = null;
+    /** When the last long press fired (the browser may send its own contextmenu right after) */
+    private longPressAt: number = -Infinity;
 
     constructor(
         canvas: HTMLCanvasElement,
@@ -138,6 +150,7 @@ export class InteractionController {
         this.boundPointerLeave = this.handle(this.onPointerLeave);
         this.boundWheel = this.handle(this.onWheel);
         this.boundDblClick = this.handle(this.onDblClick);
+        this.boundContextMenu = this.handle(this.onContextMenu);
 
         this.attach();
     }
@@ -151,6 +164,7 @@ export class InteractionController {
         this.canvas.addEventListener('pointerleave', this.boundPointerLeave);
         this.canvas.addEventListener('wheel', this.boundWheel, { passive: false });
         this.canvas.addEventListener('dblclick', this.boundDblClick);
+        this.canvas.addEventListener('contextmenu', this.boundContextMenu);
 
         this.canvas.style.cursor = 'grab';
         // Prevent browser's default touch behaviors (scroll, zoom)
@@ -166,6 +180,8 @@ export class InteractionController {
         this.canvas.removeEventListener('pointerleave', this.boundPointerLeave);
         this.canvas.removeEventListener('wheel', this.boundWheel);
         this.canvas.removeEventListener('dblclick', this.boundDblClick);
+        this.canvas.removeEventListener('contextmenu', this.boundContextMenu);
+        this.cancelLongPress();
     }
 
     /** Register an event handler */
@@ -496,10 +512,20 @@ export class InteractionController {
         if (this.pointers.size === 2) {
             // Second finger: switch to pinch-zoom, cancel any drag
             this.lastPinchDist = this.pinchDistance();
+            this.cancelLongPress();
             this.cancelDrag();
             return;
         }
         if (this.pointers.size > 2) return;
+
+        // Touch has no right button: holding still opens context menus
+        if (e.pointerType === 'touch' && this.wantsContextMenus()) {
+            this.cancelLongPress();
+            this.longPress = {
+                timer: setTimeout(() => this.onLongPress(), LONG_PRESS_MS),
+                pointerId: e.pointerId, x: sx, y: sy, event: e,
+            };
+        }
 
         const hitNode = this.opts.dragNodes ? this.hitTest(sx, sy) : null;
 
@@ -540,6 +566,11 @@ export class InteractionController {
             return;
         }
 
+        const lp = this.longPress;
+        if (lp && lp.pointerId === e.pointerId && Math.hypot(sx - lp.x, sy - lp.y) > LONG_PRESS_SLOP) {
+            this.cancelLongPress();
+        }
+
         if (this.drag.active && e.pointerId === this.drag.pointerId) {
             this.onDrag(sx, sy);
         } else if (!this.drag.active && this.opts.hover && e.pointerType !== 'touch') {
@@ -552,6 +583,7 @@ export class InteractionController {
 
     private onPointerUp(e: PointerEvent): void {
         this.getCanvasCoords(e);
+        this.cancelLongPress();
         this.releasePointer(e);
 
         if (!this.drag.active || e.pointerId !== this.drag.pointerId) return;
@@ -616,6 +648,7 @@ export class InteractionController {
 
     private onPointerCancel(e: PointerEvent): void {
         this.getCanvasCoords(e);
+        this.cancelLongPress();
         this.releasePointer(e);
         if (this.drag.active && e.pointerId === this.drag.pointerId) {
             this.cancelDrag();
@@ -869,7 +902,72 @@ export class InteractionController {
         const hitNode = this.hitTest(sx, sy);
         if (hitNode !== null) {
             this.emit('node:dblclick', this.graph.getNode(hitNode), e);
+            return;
         }
+        // Edges are only picked if someone wants to know
+        const edge = this.listens('edge:dblclick') ? this.hitTestEdge(sx, sy) : null;
+        if (edge !== null) this.emit('edge:dblclick', this.graph.getEdge(edge), e);
+        else this.emit('canvas:dblclick', null, e);
+    }
+
+    // =========================================================
+    // Context menus (right click, long press)
+    // =========================================================
+
+    private wantsContextMenus(): boolean {
+        return this.listens('node:contextmenu') || this.listens('edge:contextmenu') || this.listens('canvas:contextmenu');
+    }
+
+    /**
+     * Emit the context menu event for whatever is at (sx, sy). The
+     * browser's own menu is suppressed only if someone listens to it.
+     */
+    private contextMenuAt(sx: number, sy: number, e: Event): void {
+        const node = this.hitTest(sx, sy);
+        const edge = node === null && this.listens('edge:contextmenu') ? this.hitTestEdge(sx, sy) : null;
+        const type: GraphGPUEventType = node !== null ? 'node:contextmenu'
+            : edge !== null ? 'edge:contextmenu' : 'canvas:contextmenu';
+        if (!this.listens(type)) return;
+        e.preventDefault();
+        this.emit(type, node !== null ? this.graph.getNode(node) : edge !== null ? this.graph.getEdge(edge) : null, e);
+    }
+
+    private onContextMenu(e: MouseEvent): void {
+        // Right after a long press: the browser's version of the same thing
+        if (performance.now() - this.longPressAt < 1000) {
+            e.preventDefault();
+            return;
+        }
+        const [sx, sy] = this.getCanvasCoords(e);
+        // The browser's long press came first: it's the context menu
+        if (this.longPress) {
+            this.cancelLongPress();
+            this.longPressAt = performance.now();
+            this.cancelDrag();
+        }
+        this.contextMenuAt(sx, sy, e);
+    }
+
+    /** A touch held still long enough */
+    private onLongPress(): void {
+        const lp = this.longPress;
+        this.longPress = null;
+        if (!lp) return;
+        this.longPressAt = performance.now();
+        // It's not a click, drag or pan anymore
+        this.cancelDrag();
+        this.pointer = { event: lp.event, sx: lp.x, sy: lp.y, scale: this.pixelScale() };
+        try {
+            this.contextMenuAt(lp.x, lp.y, lp.event);
+        } finally {
+            this.pointer = null;
+        }
+    }
+
+    private cancelLongPress(): void {
+        if (!this.longPress) return;
+        clearTimeout(this.longPress.timer);
+        this.longPress = null;
     }
 
     // =========================================================
