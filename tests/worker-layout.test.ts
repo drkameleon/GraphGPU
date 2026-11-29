@@ -240,6 +240,7 @@ describe('WorkerForceLayout', () => {
         const starts = vi.fn();
         layout.onStart = starts;
         layout.start();
+        worker.deliver(); // it did load (answered): a crash, not a load failure
         worker.fail();
         expect(worker.terminated).toBe(true);
         expect(layout.isRunning()).toBe(true);
@@ -249,6 +250,48 @@ describe('WorkerForceLayout', () => {
         flushFrames(3);
         expect(g.positions.subarray(0, 100)).not.toEqual(before);
         layout.destroy();
+    });
+
+    it("loads the worker the fallback way if its script doesn't load (Vite dev)", () => {
+        const g = randomGraph(50, 80, 7);
+        const broken = new FakeWorker();
+        const working = new FakeWorker();
+        const spawn = vi.fn((fallback?: boolean) => fallback ? working : broken);
+        const layout = new WorkerForceLayout(g, { type: 'force', minVelocity: 0 }, spawn);
+        layout.pin(3);
+        layout.start();
+        broken.fail(); // a 404: no answer ever came
+        expect(spawn).toHaveBeenLastCalledWith(true);
+        expect(broken.terminated).toBe(true);
+        // The new one gets everything the old one never processed
+        expect(working.sent.map((m) => m.type)).toEqual(['init', 'pin', 'frame']);
+        const frame = working.sent[2] as Extract<ForceWorkerRequest, { type: 'frame' }>;
+        expect(frame.restart).toBe(true);
+        expect(frame.edges?.length).toBe(g.numEdges * 2);
+        expect(frame.sizes?.length).toBe(g.nodeSlots);
+        expect(layout.inWorker).toBe(true);
+
+        const before = g.positions.slice(0, 100);
+        pump(working, 3);
+        expect(g.positions.subarray(0, 100)).not.toEqual(before);
+        layout.destroy();
+    });
+
+    it("runs on the main thread, with a hint, if the worker can't be loaded at all", () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const g = randomGraph(50, 80, 7);
+        const broken = new FakeWorker();
+        const layout = new WorkerForceLayout(g, { type: 'force', minVelocity: 0 }, (fallback) => fallback ? null : broken);
+        layout.start();
+        broken.fail();
+        expect(layout.inWorker).toBe(false);
+        expect(layout.isRunning()).toBe(true);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("optimizeDeps: { exclude: ['graphgpu'] }"));
+        const before = g.positions.slice(0, 100);
+        flushFrames(3);
+        expect(g.positions.subarray(0, 100)).not.toEqual(before);
+        layout.destroy();
+        warn.mockRestore();
     });
 
     it('steps synchronously on the main thread', () => {

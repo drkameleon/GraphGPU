@@ -43,9 +43,10 @@ const scriptSrc = typeof document !== 'undefined'
     ? (document.currentScript as HTMLScriptElement | null)?.src
     : undefined;
 
-/** Load a script in a worker; cross-origin scripts go through a blob */
-function workerFor(url: string, type: WorkerType): Worker {
+/** Load a script in a worker; cross-origin scripts (or `viaBlob`) go through a blob */
+function workerFor(url: string, type: WorkerType, viaBlob: boolean = false): Worker {
     try {
+        if (viaBlob) throw new Error('blob');
         return new Worker(url, { type });
     } catch {
         const code = type === 'module'
@@ -56,9 +57,23 @@ function workerFor(url: string, type: WorkerType): Worker {
     }
 }
 
-/** Start the layout worker, or null if that isn't possible here */
-export function spawnForceWorker(): WorkerLike | null {
+/**
+ * Start the layout worker, or null if that isn't possible here.
+ *
+ * `fallback`: the usual worker script didn't load (e.g. Vite's dev
+ * server pre-bundles the library, and ForceWorker.js isn't there):
+ * load this very module in a worker instead. It imports the worker
+ * side, which installs itself in a worker scope, so that works from
+ * wherever the library's code ended up.
+ */
+export function spawnForceWorker(fallback: boolean = false): WorkerLike | null {
     if (typeof Worker === 'undefined') return null;
+    if (fallback) {
+        try {
+            return workerFor(import.meta.url, 'module', true);
+        } catch { /* no import.meta.url: standalone build (loaded the bundle already) */ }
+        return null;
+    }
     try {
         // Literal `new Worker(new URL(...))`, so bundlers (Vite,
         // webpack) spot the worker and bundle it
@@ -114,10 +129,17 @@ export class WorkerForceLayout {
     onTick?: (iteration: number, energy: number) => void;
     onStop?: () => void;
 
+    /** The worker answered at least once (so it did load) */
+    private heard: boolean = false;
+    /** Already tried the fallback way of loading the worker */
+    private respawned: boolean = false;
+    /** The last frame sent started a new run */
+    private sentRestart: boolean = false;
+
     constructor(
         private graph: Graph,
         private opts: LayoutOptions,
-        private spawn: () => WorkerLike | null = spawnForceWorker,
+        private spawn: (fallback?: boolean) => WorkerLike | null = spawnForceWorker,
     ) {
         this.local = new ForceLayout(graph, opts);
         this.local.onStart = () => this.onStart?.();
@@ -257,21 +279,54 @@ export class WorkerForceLayout {
     // Worker
     // =========================================================
 
-    private startWorker(): boolean {
+    private startWorker(fallback: boolean = false): boolean {
         let worker: WorkerLike | null = null;
         try {
-            worker = this.spawn();
+            worker = this.spawn(fallback);
         } catch {
             worker = null;
         }
         if (!worker) return false;
 
         this.worker = worker;
-        worker.addEventListener('message', (e) => this.receive(e.data));
-        // Failed to load (or crashed): carry on, on the main thread
-        worker.addEventListener('error', () => this.useFallback(this.running));
+        worker.addEventListener('message', (e) => {
+            if (worker !== this.worker) return;
+            this.heard = true;
+            this.receive(e.data);
+        });
+        worker.addEventListener('error', () => {
+            if (worker !== this.worker) return;
+            // Never loaded: try loading it the other way, once
+            if (!this.heard && !this.respawned && this.respawn()) return;
+            // Crashed, or can't be loaded at all: carry on, on the main thread
+            if (!this.heard) warnWorkerUnavailable();
+            this.useFallback(this.running);
+        });
         worker.postMessage({ type: 'init', options: this.opts });
         for (const node of this.pinned) worker.postMessage({ type: 'pin', node });
+        return true;
+    }
+
+    /**
+     * The worker script didn't load: start over with the fallback
+     * worker, resending what the first one never got
+     */
+    private respawn(): boolean {
+        this.respawned = true;
+        this.worker?.terminate();
+        this.worker = null;
+        // Whatever was in flight is lost with it
+        const inFlight = this.pending;
+        this.pending = false;
+        this.buffer = null;
+        this.syncedStructure = -1;
+        this.syncedWeights = -1;
+        this.syncedSizes = new Float32Array(0);
+        if (!this.startWorker(true)) return false;
+        if (inFlight) {
+            this.restartNext ||= this.sentRestart;
+            this.sendFrame();
+        }
         return true;
     }
 
@@ -343,6 +398,7 @@ export class WorkerForceLayout {
             msg.sizes = sizes.slice();
             transfer.push(msg.sizes.buffer);
         }
+        this.sentRestart = this.restartNext;
         if (this.restartNext) {
             msg.restart = true;
             this.restartNext = false;
@@ -416,6 +472,19 @@ export class WorkerForceLayout {
             ? { edges, weights }
             : { edges: edges.slice(0, k * 2), weights: weights.slice(0, k) };
     }
+}
+
+let warnedWorkerUnavailable = false;
+
+/** Say why the layout runs on the main thread although a worker was asked for (once) */
+function warnWorkerUnavailable(): void {
+    if (warnedWorkerUnavailable) return;
+    warnedWorkerUnavailable = true;
+    console.warn(
+        "graphGPU: the layout worker couldn't be loaded, so the layout runs on the main thread. " +
+        "If your bundler moved the library's files (e.g. Vite in dev), add " +
+        "`optimizeDeps: { exclude: ['graphgpu'] }` to its config.",
+    );
 }
 
 function sameValues(a: Float32Array, b: Float32Array): boolean {
