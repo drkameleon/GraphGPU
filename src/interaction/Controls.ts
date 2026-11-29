@@ -126,6 +126,8 @@ export class InteractionController {
             selection: opts?.selection ?? true,
             multiSelect: opts?.multiSelect ?? true,
             lasso: opts?.lasso ?? false,
+            hoverRing: opts?.hoverRing ?? true,
+            highlightNeighbors: opts?.highlightNeighbors ?? false,
         };
 
         // Bind handlers

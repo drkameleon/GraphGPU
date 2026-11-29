@@ -283,6 +283,25 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
     check('removed curves are not drawn', isBackground(curveGone), fmt(curveGone));
 }
 
+// Highlight: the rest fades; hovered nodes get a ring
+{
+    device.pushErrorScope('validation');
+    renderer.setHighlight([b], []);
+    renderer.setHovered(b);
+    renderer.renderFrame(53);
+    const dimmed = await sample(-0.6, 0.6);
+    const lit = await sample(0.6, 0.6);
+    renderer.setHighlight([], []);
+    renderer.setHovered(-1);
+    renderer.renderFrame(54);
+    const back = await sample(-0.6, 0.6);
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('highlighting fades the rest', dimmed[0] > 10 && dimmed[0] < 80 && lit[2] > 150 && back[0] > 150,
+        `${fmt(dimmed)}, highlighted ${fmt(lit)}, after ${fmt(back)}`);
+    check('hover & highlight have no validation errors', err === null, err?.message);
+}
+
 // Hidden nodes aren't drawn (flags buffer), and come back
 {
     device.pushErrorScope('validation');

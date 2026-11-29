@@ -113,8 +113,10 @@ new GraphGPU({
     layout?: LayoutOptions,     // defaults for every layout, e.g. { useWorker: true }; with a `type`
                                 // ('force' | 'force-gpu' | 'circular' | 'grid'), that layout also runs
                                 // by itself once there are nodes after init()
-    interaction?: {             // all default to true, except lasso
+    interaction?: {             // all default to true, except lasso and highlightNeighbors
         pan?, zoom?, zoomRange?, dragNodes?, hover?, selection?, multiSelect?, lasso?,
+        hoverRing?,             // a subtle ring around the hovered node
+        highlightNeighbors?,    // hover (or select) a node: it, its edges and neighbors stand out, the rest fades
     },
     labels?: {
         enabled?: boolean,      // default: true
@@ -214,6 +216,9 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 | `getSelectedNodes()` / `getSelectedEdges()` | Ids of the current selection |
 | `setMultiSelectEnabled(bool)` | Toggle always-on multi-select |
 | `interaction: { lasso: true }` | Box selection: shift-drag on empty canvas selects the nodes inside |
+| `highlight(nodes, edges?)` | Highlight nodes (and edges: by default those between them), fading everything else |
+| `highlightNeighbors(nodes)` / `clearHighlight()` | Highlight nodes with their neighbors and edges / end the highlight |
+| `interaction: { highlightNeighbors: true }` | Do that on hover (and for the selection, when nothing is hovered) |
 | `on(event, handler)` | Listen for events |
 | `off(event, handler)` | Remove listener |
 
