@@ -51,6 +51,13 @@ function recordingContext() {
             ty += x * Math.sin(angle) + y * Math.cos(angle);
         },
         rotate(a: number) { angle += a; },
+        // (scale isn't tracked: tests run at pixel ratio 1)
+        setTransform(a: number, b: number, _c: number, _d: number, e: number, f: number) {
+            const k = Math.hypot(a, b) || 1;
+            tx = e / k;
+            ty = f / k;
+            angle = Math.atan2(b, a);
+        },
         measureText(text: string) {
             const size = parseFloat(/([\d.]+)px/.exec(ctx.font)?.[1] ?? '10');
             return { width: text.length * size * 0.55 };

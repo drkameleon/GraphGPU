@@ -1445,14 +1445,16 @@ export abstract class BaseRenderer {
                 const o = i * 4;
                 const font = fonts[i];
                 if (lctx.font !== font) lctx.font = font;
-                lctx.save();
                 // Faded with its edge while something else is highlighted
-                if (dimming && !this.highlightedEdges.has(cand[i])) lctx.globalAlpha = DIM_OPACITY;
-                lctx.translate(info[o], info[o + 1]);
-                lctx.rotate(info[o + 2]);
+                if (dimming) lctx.globalAlpha = this.highlightedEdges.has(cand[i]) ? 1 : DIM_OPACITY;
+                // One transform per label (rotated about its anchor, in
+                // device px): cheaper than save / translate / rotate / restore
+                const cos = Math.cos(info[o + 2]), sin = Math.sin(info[o + 2]);
+                lctx.setTransform(pr * cos, pr * sin, -pr * sin, pr * cos, pr * info[o], pr * info[o + 1]);
                 lctx.fillText(this.labelTexts[i], 0, -info[o + 3]);
-                lctx.restore();
             }
+            lctx.setTransform(pr, 0, 0, pr, 0, 0);
+            lctx.globalAlpha = 1;
         }
 
         // ---- 4b. Node labels (on top of edge labels) ----
