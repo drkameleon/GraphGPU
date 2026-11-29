@@ -28,6 +28,10 @@ const EDGE_UNIFORM_SIZE = 4 * (12 + 2 + 1 + 1 + 4); // 80 bytes
 
 const DEFAULT_FONT_FAMILY = '-apple-system,"Segoe UI",Helvetica,Arial,sans-serif';
 
+/** Per-node flags (the node shader's `flags`) */
+const NODE_SELECTED = 1;
+const NODE_HIDDEN = 2;
+
 /** Edge edits always patched one run at a time, below this many */
 const MIN_EDGE_PATCHES = 64;
 
@@ -104,8 +108,11 @@ export class Renderer implements PositionTarget {
     private gpuEdgeCapacity: number = 0;
 
     // Selection state (CPU-side, uploaded per frame)
-    private selectionData: Float32Array = new Float32Array(0);
+    /** Per node: NODE_SELECTED | NODE_HIDDEN (uploaded when they change) */
+    private nodeFlags: Uint32Array = new Uint32Array(0);
     selectionDirty: boolean = false;
+    /** The graph's visibility the hidden flags reflect */
+    private flagsVisibility: number = -1;
 
     // Label overlay (Canvas2D on top of WebGPU)
     private labelCanvas: HTMLCanvasElement | null = null;
@@ -498,7 +505,7 @@ export class Renderer implements PositionTarget {
         for (let i = 0; i < g.nodeSlots; i++) {
             const r = sizes[i] * k;
             const x = pos[i * 2], y = pos[i * 2 + 1];
-            if (x + r < x0 || x - r > x1 || y + r < y0 || y - r > y1 || !g.isNodeActive(i)) continue;
+            if (x + r < x0 || x - r > x1 || y + r < y0 || y - r > y1 || !g.isNodeVisible(i)) continue;
             count++;
         }
         return count;
@@ -514,7 +521,7 @@ export class Renderer implements PositionTarget {
             const a = idx[e * 2], b = idx[e * 2 + 1];
             const ax = pos[a * 2], ay = pos[a * 2 + 1], bx = pos[b * 2], by = pos[b * 2 + 1];
             if (Math.max(ax, bx) < x0 || Math.min(ax, bx) > x1 || Math.max(ay, by) < y0 || Math.min(ay, by) > y1) continue;
-            if (!g.isEdgeActive(e) || !g.isNodeActive(a) || !g.isNodeActive(b)) continue;
+            if (!g.isEdgeVisible(e) || !g.isNodeActive(a) || !g.isNodeActive(b)) continue;
             count++;
         }
         return count;
@@ -609,10 +616,10 @@ export class Renderer implements PositionTarget {
                         attributes: [{ shaderLocation: 2, offset: 0, format: 'float32' }],
                     },
                     {
-                        // selection: f32 per instance (0 or 1)
+                        // flags: u32 per instance (selected, hidden)
                         arrayStride: 4,
                         stepMode: 'instance',
-                        attributes: [{ shaderLocation: 3, offset: 0, format: 'float32' }],
+                        attributes: [{ shaderLocation: 3, offset: 0, format: 'uint32' }],
                     },
                 ],
             },
@@ -792,12 +799,9 @@ export class Renderer implements PositionTarget {
         const n = Math.min(slots, this.gpuNodeCapacity);
         if (n < slots) this.reportLimit('nodes', this.graph.numNodes, n);
 
-        // Grow selection buffer if needed
-        if (this.selectionData.length < n) {
-            const old = this.selectionData;
-            this.selectionData = new Float32Array(n);
-            this.selectionData.set(old);
-        }
+        // Grow the flags if needed
+        if (this.nodeFlags.length < n) this.growFlags(n);
+        if (this.flagsVisibility !== this.graph.visibilityVersion) this.updateHiddenFlags(n);
 
         if (this.externalPositions) {
             // The GPU layout writes positions; only send explicit edits
@@ -824,7 +828,7 @@ export class Renderer implements PositionTarget {
         if (this.selectionDirty || all) {
             this.device.queue.writeBuffer(
                 this.gpuSelection, 0,
-                this.selectionData.buffer, 0, n * 4,
+                this.nodeFlags.buffer, 0, n * 4,
             );
         }
 
@@ -974,8 +978,9 @@ export class Renderer implements PositionTarget {
         const tgt = g.edgeIndices[i * 2 + 1];
         const data = this.edgeData;
         const o = i * 3;
-        if (!g.isEdgeActive(i) || !g.isNodeActive(src) || !g.isNodeActive(tgt)) {
-            // Removed slot: alpha 0 makes the shader skip it
+        if (!g.isEdgeActive(i) || !g.isNodeActive(src) || !g.isNodeActive(tgt) ||
+            (g.hasHidden && !g.isEdgeVisible(i))) {
+            // Removed (or hidden): alpha 0 makes the shader skip it
             data[o] = 0;
             data[o + 1] = 0;
             data[o + 2] = 0;
@@ -1017,7 +1022,8 @@ export class Renderer implements PositionTarget {
 
         // Upload dirty data. Edges follow node positions on the GPU,
         // so moving nodes only uploads node data.
-        if (this.graph.dirtyNodes || this.graph.dirtyNodeAttributes || this.selectionDirty) {
+        if (this.graph.dirtyNodes || this.graph.dirtyNodeAttributes || this.selectionDirty ||
+            this.flagsVisibility !== this.graph.visibilityVersion) {
             this.uploadNodeData();
         }
         if (this.graph.hasEdgeEdits || !this.edgesUploaded) {
@@ -1270,12 +1276,32 @@ export class Renderer implements PositionTarget {
 
     /** Set selection state for a node (1.0 = selected, 0.0 = not) */
     setSelection(nodeId: number, selected: boolean): void {
-        if (this.selectionData.length <= nodeId) {
-            const old = this.selectionData;
-            this.selectionData = new Float32Array(Math.max(nodeId + 1, this.graph.nodeSlots));
-            this.selectionData.set(old);
+        if (this.nodeFlags.length <= nodeId) this.growFlags(Math.max(nodeId + 1, this.graph.nodeSlots));
+        if (selected) this.nodeFlags[nodeId] |= NODE_SELECTED;
+        else this.nodeFlags[nodeId] &= ~NODE_SELECTED;
+        this.selectionDirty = true;
+    }
+
+    private growFlags(length: number): void {
+        const old = this.nodeFlags;
+        this.nodeFlags = new Uint32Array(length);
+        this.nodeFlags.set(old);
+        this.flagsVisibility = -1; // the new slots' hidden flags
+    }
+
+    /** Hidden flags from the graph (after nodes were hidden or shown) */
+    private updateHiddenFlags(n: number): void {
+        const flags = this.nodeFlags, g = this.graph;
+        if (g.hasHidden) {
+            for (let i = 0; i < n; i++) {
+                flags[i] = g.isNodeHidden(i) ? flags[i] | NODE_HIDDEN : flags[i] & ~NODE_HIDDEN;
+            }
+        } else {
+            for (let i = 0; i < n; i++) flags[i] &= ~NODE_HIDDEN;
         }
-        this.selectionData[nodeId] = selected ? 1.0 : 0.0;
+        // Slots past the graph's (e.g. after clear()) start visible
+        for (let i = n; i < flags.length; i++) flags[i] &= ~NODE_HIDDEN;
+        this.flagsVisibility = g.visibilityVersion;
         this.selectionDirty = true;
     }
 
@@ -1321,7 +1347,8 @@ export class Renderer implements PositionTarget {
 
     /** Clear all selections */
     clearSelection(): void {
-        this.selectionData.fill(0);
+        const flags = this.nodeFlags;
+        for (let i = 0; i < flags.length; i++) flags[i] &= ~NODE_SELECTED;
         this.selectionDirty = true;
     }
 
@@ -1470,7 +1497,7 @@ export class Renderer implements PositionTarget {
         // edge labels only alongside them): skip everything otherwise
         let maxSize = 0;
         for (let id = 0; id < slots; id++) {
-            if (sizes[id] > maxSize && graph.isNodeActive(id)) maxSize = sizes[id];
+            if (sizes[id] > maxSize && graph.isNodeVisible(id)) maxSize = sizes[id];
         }
         if (nodeRadius(maxSize) < 16) return;
         const labelOpts = this.options.labels;
@@ -1522,6 +1549,7 @@ export class Renderer implements PositionTarget {
             const src = edgeIndices[eid * 2];
             const tgt = edgeIndices[eid * 2 + 1];
             if (!graph.isNodeActive(src) || !graph.isNodeActive(tgt)) continue;
+            if (graph.hasHidden && !graph.isEdgeVisible(eid)) continue;
 
             const sx1 = SX[src], sy1 = SY[src], sx2 = SX[tgt], sy2 = SY[tgt];
             let mx = (positions[src * 2] + positions[tgt * 2]) * 0.5;
@@ -1617,7 +1645,7 @@ export class Renderer implements PositionTarget {
         const colors = graph.colors;
         for (let id = 0; id < slots; id++) {
             const nodeScreenR = R[id];
-            if (nodeScreenR < 16 || !graph.isNodeActive(id)) continue;
+            if (nodeScreenR < 16 || !graph.isNodeVisible(id)) continue;
             const sx = SX[id], sy = SY[id];
             if (sx < -60 || sx > cw + 60 || sy < -60 || sy > ch + 60) continue;
 
@@ -1676,7 +1704,7 @@ export class Renderer implements PositionTarget {
             const r = R[id];
             if (r <= 0) continue;
             if (SX[id] + r < minX || SX[id] - r > maxX || SY[id] + r < minY || SY[id] - r > maxY) continue;
-            if (!graph.isNodeActive(id)) continue;
+            if (!graph.isNodeVisible(id)) continue;
             ids[n++] = id;
             sumR += r;
         }

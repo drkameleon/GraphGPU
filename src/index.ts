@@ -559,6 +559,60 @@ export class GraphGPU {
         return slot >= 0 ? this.graph.getEdge(slot) : null;
     }
 
+    // =========================================================
+    // Visibility
+    // =========================================================
+    // Hidden nodes and edges stay in the graph (ids, positions,
+    // properties, selection) but aren't drawn, labeled, picked or
+    // box-selected, and fitView() leaves them out. Hiding a node hides
+    // its edges. Layouts still move them, so they reappear in place.
+
+    /**
+     * Show or hide nodes (and so their edges).
+     *
+     * @example
+     *   g.setVisible(g.fetch('Movie').map((n) => n.id), false);
+     */
+    setVisible(nodes: NodeRef | NodeRef[], visible: boolean): void {
+        for (const slot of this.nodeSlots(nodes)) this.graph.setNodeHidden(slot, !visible);
+    }
+
+    /** Show or hide edges */
+    setEdgesVisible(edges: EdgeRef | EdgeRef[], visible: boolean): void {
+        for (const slot of this.edgeSlots(edges)) this.graph.setEdgeHidden(slot, !visible);
+    }
+
+    /**
+     * Show only the nodes (and edges) the predicates accept, hide the
+     * rest. A predicate left out shows all of its kind.
+     *
+     * @example
+     *   g.filter((n) => n.tag !== 'Movie', (e) => e.tag === 'KNOWS');
+     *   g.filter((n) => g.edges(n.id).length >= 2);
+     */
+    filter(node?: ((node: Node) => boolean) | null, edge?: ((edge: Edge) => boolean) | null): void {
+        const g = this.graph;
+        for (const slot of g.activeNodeIds()) g.setNodeHidden(slot, node ? !node(g.getNode(slot)!) : false);
+        for (const slot of g.activeEdgeIds()) g.setEdgeHidden(slot, edge ? !edge(g.getEdge(slot)!) : false);
+    }
+
+    /** Show every node and edge again */
+    showAll(): void {
+        this.filter();
+    }
+
+    /** Whether a node is shown (false if hidden, or no such node) */
+    isVisible(id: NodeRef): boolean {
+        const slot = this.slotOfNode(id);
+        return slot >= 0 && this.graph.isNodeVisible(slot);
+    }
+
+    /** Whether an edge is shown (false if it or one of its nodes is hidden, or no such edge) */
+    isEdgeVisible(id: EdgeRef): boolean {
+        const slot = this.slotOfEdge(id);
+        return slot >= 0 && this.graph.isEdgeVisible(slot);
+    }
+
     /**
      * Get all unique tags in the graph.
      */
@@ -788,6 +842,8 @@ export class GraphGPU {
             : this.graph.activeNodeIds();
         for (const id of slots) {
             if (id < 0) continue;
+            // Hidden nodes only count when asked for
+            if (!nodes && this.graph.isNodeHidden(id)) continue;
             const x = pos[id * 2];
             const y = pos[id * 2 + 1];
             const r = sizes[id] * radiusScale;

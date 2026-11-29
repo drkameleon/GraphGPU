@@ -28,7 +28,7 @@ export class NodeGrid {
     private graph: Graph | null = null;
 
     /**
-     * Index the active nodes of `graph`. A node's hit radius is
+     * Index the visible nodes of `graph`. A node's hit radius is
      * `size * radiusScale` (world units).
      */
     build(graph: Graph, radiusScale: number): void {
@@ -43,7 +43,7 @@ export class NodeGrid {
         let maxSize = 0;
         let count = 0;
         for (let id = 0; id < slots; id++) {
-            if (!graph.isNodeActive(id)) continue;
+            if (!graph.isNodeVisible(id)) continue;
             const x = pos[id * 2], y = pos[id * 2 + 1];
             if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
             if (x < minX) minX = x;
@@ -88,7 +88,7 @@ export class NodeGrid {
         // Count per cell, prefix-sum, then fill (CSR)
         for (let id = 0; id < slots; id++) {
             cellOf[id] = -1;
-            if (!graph.isNodeActive(id)) continue;
+            if (!graph.isNodeVisible(id)) continue;
             const x = pos[id * 2], y = pos[id * 2 + 1];
             if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
             const c = Math.floor((y - minY) / cell) * cols + Math.floor((x - minX) / cell);

@@ -131,6 +131,17 @@ export class Graph {
     // node id → its edge ids (plain arrays: much cheaper to build than Sets)
     private nodeAdj: (EdgeId[] | undefined)[] | null = null;
 
+    // --- Visibility: hidden nodes/edges stay in the graph, undrawn ---
+    // (allocated once something is first hidden: free until then)
+    private nodeHidden: Uint8Array | null = null;
+    private edgeHidden: Uint8Array | null = null;
+    /** Hidden nodes / edges (to skip work when there are none) */
+    private hiddenNodes = 0;
+    private hiddenEdges = 0;
+
+    /** Bumped whenever a node or edge is hidden or shown */
+    visibilityVersion: number = 0;
+
     // --- Lanes: edges sharing a pair of nodes are drawn apart ---
     // Per edge slot: 0 = straight, else curved (see PairIndex). Built
     // on first use (by the renderer), maintained from then on; until
@@ -432,6 +443,12 @@ export class Graph {
         this.colors[id * 4 + 3] = 0;
         this.sizes[id] = 0;
         this.customColor[id] = 0;
+        if (this.hiddenNodes > 0 && this.nodeHidden![id]) {
+            // A new node in this slot starts visible
+            this.nodeHidden![id] = 0;
+            this.hiddenNodes--;
+            this.visibilityVersion++;
+        }
 
         // Clear metadata
         this.nodeTags[id] = undefined!;
@@ -732,6 +749,11 @@ export class Graph {
             this.pairs.release(src, tgt, this.lanes![id]);
             this.lanes![id] = 0;
         }
+        if (this.hiddenEdges > 0 && this.edgeHidden![id]) {
+            this.edgeHidden![id] = 0;
+            this.hiddenEdges--;
+            this.visibilityVersion++;
+        }
 
         this.edgeIndices[id * 2] = 0;
         this.edgeIndices[id * 2 + 1] = 0;
@@ -769,6 +791,61 @@ export class Graph {
         for (const eid of edgeIds) {
             this.removeEdge(eid);
         }
+    }
+
+    // --- Visibility ---
+
+    /** Whether a node is hidden (it stays in the graph, but isn't drawn or picked) */
+    isNodeHidden(id: NodeId): boolean {
+        return this.hiddenNodes > 0 && this.nodeHidden![id] === 1;
+    }
+
+    /** Whether an edge is hidden itself (it's also not drawn if one of its nodes is) */
+    isEdgeHidden(id: EdgeId): boolean {
+        return this.hiddenEdges > 0 && this.edgeHidden![id] === 1;
+    }
+
+    /** An active node that isn't hidden */
+    isNodeVisible(id: NodeId): boolean {
+        return this.isNodeActive(id) && !this.isNodeHidden(id);
+    }
+
+    /** An active edge that isn't hidden, between visible nodes */
+    isEdgeVisible(id: EdgeId): boolean {
+        if (!this.isEdgeActive(id) || this.isEdgeHidden(id)) return false;
+        return this.hiddenNodes === 0 ||
+            (this.nodeHidden![this.edgeIndices[id * 2]] === 0 && this.nodeHidden![this.edgeIndices[id * 2 + 1]] === 0);
+    }
+
+    /** Whether anything is hidden at all */
+    get hasHidden(): boolean {
+        return this.hiddenNodes > 0 || this.hiddenEdges > 0;
+    }
+
+    /** Hide or show a node (and so its edges) */
+    setNodeHidden(id: NodeId, hidden: boolean): void {
+        if (!this.isNodeActive(id) || this.isNodeHidden(id) === hidden) return;
+        this.nodeHidden ??= new Uint8Array(this.nodeCapacity);
+        this.nodeHidden[id] = hidden ? 1 : 0;
+        this.hiddenNodes += hidden ? 1 : -1;
+        this.visibilityVersion++;
+        // Its edges get (un)drawn
+        const edges = this.adjacency()[id];
+        if (edges) for (const e of edges) this.markEdge(e);
+        this.dirtyEdges = true;
+        this.dirtyLabels = true;
+    }
+
+    /** Hide or show an edge */
+    setEdgeHidden(id: EdgeId, hidden: boolean): void {
+        if (!this.isEdgeActive(id) || this.isEdgeHidden(id) === hidden) return;
+        this.edgeHidden ??= new Uint8Array(this.edgeCapacity);
+        this.edgeHidden[id] = hidden ? 1 : 0;
+        this.hiddenEdges += hidden ? 1 : -1;
+        this.visibilityVersion++;
+        this.markEdge(id);
+        this.dirtyEdges = true;
+        this.dirtyLabels = true;
     }
 
     // --- Lanes ---
@@ -981,6 +1058,11 @@ export class Graph {
         this.nodeAdj = null;
         this.pairs = null;
         this.lanes = null;
+        this.nodeHidden = null;
+        this.edgeHidden = null;
+        this.hiddenNodes = 0;
+        this.hiddenEdges = 0;
+        this.visibilityVersion++;
         this.nodeTags.length = 0;
         this.nodeProperties.length = 0;
         this.edgeTags.length = 0;
@@ -1049,6 +1131,7 @@ export class Graph {
         this.colors = growBuffer(this.colors, newCapacity * 4);
         this.sizes = growBuffer(this.sizes, newCapacity);
         this.customColor = growBuffer(this.customColor, newCapacity);
+        if (this.nodeHidden) this.nodeHidden = growBuffer(this.nodeHidden, newCapacity);
         this.nodeGen = growBuffer(this.nodeGen, newCapacity);
         this.nodeTags.length = newCapacity;
         this.nodeProperties.length = newCapacity;
@@ -1062,6 +1145,7 @@ export class Graph {
         this.edgeColors = growBuffer(this.edgeColors, newCapacity * 3);
         this.edgeGen = growBuffer(this.edgeGen, newCapacity);
         this.edgeCustomColor = growBuffer(this.edgeCustomColor, newCapacity);
+        if (this.edgeHidden) this.edgeHidden = growBuffer(this.edgeHidden, newCapacity);
         if (this.lanes) this.lanes = growBuffer(this.lanes, newCapacity);
         this.edgeTags.length = newCapacity;
         this.edgeProperties.length = newCapacity;

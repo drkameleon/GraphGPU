@@ -77,6 +77,7 @@ export class InteractionController {
     // Picking grid (rebuilt when nodes or node scale change)
     private grid = new NodeGrid();
     private gridVersion = -1;
+    private gridVisibility = -1;
     private gridScale = -1;
     private selectedNodes: Set<NodeId> = new Set();
     private selectedEdges: Set<EdgeId> = new Set();
@@ -340,9 +341,11 @@ export class InteractionController {
     hitTest(screenX: number, screenY: number): NodeId | null {
         // World-space hit radius matching shader: size * nodeScale * 0.01, +20% forgiveness
         const radiusScale = this.nodeScale * 0.01 * 1.2;
-        if (this.gridVersion !== this.graph.nodesVersion || this.gridScale !== radiusScale) {
+        if (this.gridVersion !== this.graph.nodesVersion || this.gridScale !== radiusScale ||
+            this.gridVisibility !== this.graph.visibilityVersion) {
             this.grid.build(this.graph, radiusScale);
             this.gridVersion = this.graph.nodesVersion;
+            this.gridVisibility = this.graph.visibilityVersion;
             this.gridScale = radiusScale;
         }
         const [wx, wy] = this.camera.screenToWorld(screenX, screenY);
@@ -379,6 +382,7 @@ export class InteractionController {
             if (graph.getEdgeTag(e) === undefined) continue;
             const a = idx[e * 2], b = idx[e * 2 + 1];
             if (!graph.isNodeActive(a) || !graph.isNodeActive(b)) continue;
+            if (graph.hasHidden && !graph.isEdgeVisible(e)) continue;
 
             const ax = pos[a * 2], ay = pos[a * 2 + 1];
             const bx = pos[b * 2], by = pos[b * 2 + 1];
@@ -810,7 +814,7 @@ export class InteractionController {
         const minY = Math.min(ay, by), maxY = Math.max(ay, by);
         const pos = this.graph.positions;
         for (let id = 0; id < this.graph.nodeSlots; id++) {
-            if (!this.graph.isNodeActive(id) || this.selectedNodes.has(id)) continue;
+            if (!this.graph.isNodeVisible(id) || this.selectedNodes.has(id)) continue;
             const x = pos[id * 2], y = pos[id * 2 + 1];
             if (x < minX || x > maxX || y < minY || y > maxY) continue;
             this.selectedNodes.add(id);

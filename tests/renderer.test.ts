@@ -941,6 +941,52 @@ describe('Renderer: arrowheads', () => {
     });
 });
 
+describe('Renderer: hidden nodes and edges', () => {
+    const renderer = () => g as unknown as { renderer: { nodeFlags: Uint32Array; visibleEdges: number; curveCount: number; edgeData: Uint32Array } };
+
+    it("doesn't draw hidden nodes, or their edges", async () => {
+        await flushFrames(1);
+        g.setVisible(3, false); // edges 2-3 and 3-4 go too
+        await flushFrames(1);
+        const r = renderer().renderer;
+        expect(r.nodeFlags[3] & 2).toBe(2);
+        expect(r.nodeFlags[4] & 2).toBe(0);
+        expect(r.visibleEdges).toBe(7);
+        expect(r.edgeData[2 * 3 + 2] >>> 24).toBe(0); // edge 2 (2→3): not drawn
+        g.setVisible(3, true);
+        await flushFrames(1);
+        expect(r.nodeFlags[3] & 2).toBe(0);
+        expect(r.visibleEdges).toBe(9);
+        expect(gpu.errors).toEqual([]);
+    });
+
+    it('hides edges, curved ones too', async () => {
+        const [again] = g.link(1, 'again', 0);
+        await flushFrames(1);
+        const r = renderer().renderer;
+        expect(r.curveCount).toBe(1);
+        g.setEdgesVisible([0, again], false);
+        await flushFrames(1);
+        expect(r.curveCount).toBe(0);
+        expect(r.visibleEdges).toBe(8);
+        g.showAll();
+        await flushFrames(1);
+        expect(r.curveCount).toBe(1);
+        expect(r.visibleEdges).toBe(10);
+    });
+
+    it('keeps selection and hidden flags apart', async () => {
+        g.selectNodes([3]);
+        g.setVisible(3, false);
+        await flushFrames(1);
+        const r = renderer().renderer;
+        expect(r.nodeFlags[3]).toBe(3);
+        g.clearSelection();
+        await flushFrames(1);
+        expect(r.nodeFlags[3]).toBe(2);
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');

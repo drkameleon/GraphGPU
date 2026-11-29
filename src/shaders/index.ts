@@ -23,6 +23,10 @@ struct FrameUniforms {
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 
+// Per-node flags (see Renderer)
+const NODE_SELECTED: u32 = 1u;
+const NODE_HIDDEN: u32 = 2u;
+
 struct VSOut {
   @builtin(position) position: vec4f,
   @location(0) color: vec4f,
@@ -53,8 +57,18 @@ fn vs_node(
   @location(0) center: vec2f,
   @location(1) color: vec4f,
   @location(2) size: f32,
-  @location(3) selection: f32,
+  @location(3) flags: u32,      // NODE_SELECTED | NODE_HIDDEN
 ) -> VSOut {
+  var out: VSOut;
+  if ((flags & NODE_HIDDEN) != 0u) {
+    // Hidden: a degenerate quad outside the clip volume
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    out.color = color;
+    out.uv = vec2f(0.0);
+    out.selection = 0.0;
+    return out;
+  }
+  let selection = f32(flags & NODE_SELECTED);
   let q = QUAD[vi];
   let cameraZoom = getCameraZoom();
 
@@ -72,7 +86,6 @@ fn vs_node(
   );
   let pos = projected + q * ndcSize;
 
-  var out: VSOut;
   out.position = vec4f(pos, 0.0, 1.0);
   out.color = color;
   out.uv = q;

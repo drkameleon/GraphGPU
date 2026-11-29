@@ -149,10 +149,15 @@ new GraphGPU({
 | `related(nodeId)` / `edges(nodeId)` | A node's neighbors / edges |
 | `tags()` | All node tags |
 | `nodeCount` / `edgeCount` | Number of nodes / edges |
+| `setVisible(ids, bool)` / `setEdgesVisible(ids, bool)` | Hide / show nodes (with their edges) or edges, without removing them |
+| `filter(nodePredicate?, edgePredicate?)` / `showAll()` | Show only what the predicates accept / everything again |
+| `isVisible(id)` / `isEdgeVisible(id)` | Whether a node / edge is shown |
 
 Nodes and edges can be given an external key (e.g. their database id): `put('Person', { name: 'Alice' }, { key: 'n:42' })`, `link('n:42', 'KNOWS', 'n:77', {}, { key: 'r:9' })`. Keys are unique strings, usable anywhere an id is (`what('n:42')`, `unput('n:42')`, `selectNodes(['n:42'])`...), and reported as `key` in nodes, edges and events.
 
 New nodes start next to their neighbors: once a layout has run, a node added without `x`/`y` moves next to the first node it's linked to (between them, for several), instead of somewhere random, so expanding a node doesn't send its neighbors flying across the graph. `put(tag, props, { near: id })` places it right away. Before any layout, nodes keep their seeded spots, so a first load is laid out as a whole.
+
+Hidden nodes and edges keep everything (ids, positions, properties, selection) but aren't drawn, labeled, picked or box-selected, and `fitView()` leaves them out: `g.filter((n) => n.tag !== 'Movie', (e) => e.tag === 'KNOWS')`. Hiding a node hides its edges. Layouts still move hidden nodes, so they come back in place.
 
 Node and edge ids are never reused: once a node is removed, its id stops working (calls with it are ignored, `link()` throws), even after a new node takes its place in the buffers. `getGraph()` works with buffer slots instead: convert with `graph.nodeSlot(id)` / `graph.nodeHandle(slot)`.
 
