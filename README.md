@@ -183,11 +183,13 @@ All of them take `animate: ms` (or `true`: 500 ms) to move nodes there smoothly 
 | `pinNode(nodeId)` | Pin a node (excluded from physics, position set manually); kept across layout restarts until unpinned or removed |
 | `unpinNode(nodeId)` | Unpin a node (rejoin physics simulation) |
 | `isPinned(nodeId)` / `getPinnedNodes()` | Whether a node is pinned / the pinned nodes |
-| `fitView(padding?, nodes?)` | Fit camera to show all nodes (or just `nodes`, e.g. the selection) |
-| `focusNode(id, zoom?)` | Center the camera on a node, optionally zooming |
-| `setView(x, y, zoom?)` / `getView()` / `resetView()` | Set / read / reset the camera |
+| `fitView(padding?, nodes?, opts?)` | Fit camera to show all visible nodes (or just `nodes`, e.g. the selection) |
+| `focusNode(id, zoom?, opts?)` | Center the camera on a node, optionally zooming |
+| `setView(x, y, zoom?, opts?)` / `getView()` / `resetView(opts?)` | Set / read / reset the camera |
 | `worldToScreen(x, y)` / `screenToWorld(x, y)` | Convert between world coordinates and CSS pixels from the canvas's top-left corner |
 | `getNodeScreenPosition(id)` | Where a node is on screen (CSS px), e.g. to anchor a tooltip or menu |
+
+Camera moves take `{ animate: ms }` (or `true`: 400 ms) to get there smoothly (eased, zooming at a steady rate) instead of jumping, and return a promise that resolves on arrival: `await g.focusNode(result, 3, { animate: true })`. The user panning or zooming, or another camera move, stops them where they are.
 | `resetPositions()` | Randomize all node positions (seeded: reproducible) |
 | `resize()` | Re-read the canvas size (automatic unless `autoResize: false`) |
 

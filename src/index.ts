@@ -28,6 +28,22 @@ import { hashPoint } from './utils/random';
 /** Default layout transition duration (applyLayout with animate: true), ms */
 const DEFAULT_TRANSITION_MS = 500;
 
+/** Default camera transition duration (fitView & co. with animate: true), ms */
+const DEFAULT_CAMERA_MS = 400;
+
+/** Options for camera moves */
+export interface ViewOptions {
+    /**
+     * Move there smoothly instead of jumping: duration in ms (true:
+     * 400). Cut short by the user panning or zooming, or by another
+     * camera move.
+     */
+    animate?: boolean | number;
+}
+
+/** Ease in-out cubic */
+const easeInOut = (p: number) => p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+
 const now: () => number = typeof performance !== 'undefined'
     ? () => performance.now()
     : () => Date.now();
@@ -209,6 +225,10 @@ export class GraphGPU {
         for (const type of ['node:select', 'node:deselect'] as const) {
             this.controls.on(type, () => this.autoHighlight());
         }
+
+        // The user takes the camera over: an animated move stops
+        this.controls.on('canvas:pan', () => this.stopCamera());
+        this.controls.on('canvas:zoom', () => this.stopCamera());
     }
 
     // =========================================================
@@ -844,12 +864,13 @@ export class GraphGPU {
     // =========================================================
 
     /**
-     * Fit the view to show all nodes, or just the given ones.
+     * Fit the view to show all (visible) nodes, or just the given ones.
+     * Resolves once the camera is there (right away unless animated).
      *
      * @example
-     *   g.fitView(0.1, g.getSelectedNodes());
+     *   g.fitView(0.1, g.getSelectedNodes(), { animate: true });
      */
-    fitView(padding: number = 0.1, nodes?: Iterable<NodeRef>): void {
+    fitView(padding: number = 0.1, nodes?: Iterable<NodeRef>, opts?: ViewOptions): Promise<void> {
         let minX = Infinity, minY = Infinity;
         let maxX = -Infinity, maxY = -Infinity;
         const pos = this.graph.positions;
@@ -873,18 +894,24 @@ export class GraphGPU {
             maxY = Math.max(maxY, y + r);
         }
 
-        if (minX === Infinity) return; // no nodes
-        this.camera.fitBounds(minX, minY, maxX, maxY, padding);
+        if (minX === Infinity) return Promise.resolve(); // no nodes
+        return this.moveCamera(() => this.camera.fitBounds(minX, minY, maxX, maxY, padding), opts);
     }
 
     /**
      * Center the view on a node, optionally zooming to `zoom`.
+     *
+     * @example
+     *   g.focusNode(result, 3, { animate: true });
      */
-    focusNode(id: NodeRef, zoom?: number): void {
+    focusNode(id: NodeRef, zoom?: number, opts?: ViewOptions): Promise<void> {
         const slot = this.slotOfNode(id);
-        if (slot < 0) return;
-        this.camera.setPosition(this.graph.positions[slot * 2], this.graph.positions[slot * 2 + 1]);
-        if (zoom !== undefined) this.camera.setZoom(zoom);
+        if (slot < 0) return Promise.resolve();
+        const x = this.graph.positions[slot * 2], y = this.graph.positions[slot * 2 + 1];
+        return this.moveCamera(() => {
+            this.camera.setPosition(x, y);
+            if (zoom !== undefined) this.camera.setZoom(zoom);
+        }, opts);
     }
 
     /**
@@ -899,16 +926,75 @@ export class GraphGPU {
     /**
      * Set camera position and zoom.
      */
-    setView(x: number, y: number, zoom?: number): void {
-        this.camera.setPosition(x, y);
-        if (zoom !== undefined) this.camera.setZoom(zoom);
+    setView(x: number, y: number, zoom?: number, opts?: ViewOptions): Promise<void> {
+        return this.moveCamera(() => {
+            this.camera.setPosition(x, y);
+            if (zoom !== undefined) this.camera.setZoom(zoom);
+        }, opts);
     }
 
     /**
      * Reset camera to default.
      */
-    resetView(): void {
-        this.camera.reset();
+    resetView(opts?: ViewOptions): Promise<void> {
+        return this.moveCamera(() => this.camera.reset(), opts);
+    }
+
+    // =========================================================
+    // Camera transitions
+    // =========================================================
+
+    /** The running camera move */
+    private cameraMove: {
+        from: CameraState;
+        to: CameraState;
+        start: number;
+        duration: number;
+        frame: number;
+        resolve: () => void;
+    } | null = null;
+
+    /**
+     * Apply a camera change: right away, or (animate) by moving there
+     * smoothly. Any running move stops where it is.
+     */
+    private moveCamera(apply: () => void, opts?: ViewOptions): Promise<void> {
+        this.stopCamera();
+        const duration = opts?.animate === true ? DEFAULT_CAMERA_MS : Number(opts?.animate ?? 0);
+        const from = this.camera.getState();
+        apply();
+        if (!(duration > 0)) return Promise.resolve();
+        const to = this.camera.getState();
+        if (to.x === from.x && to.y === from.y && to.zoom === from.zoom) return Promise.resolve();
+        // Start from where we were
+        this.camera.setPosition(from.x, from.y);
+        this.camera.setZoom(from.zoom);
+        return new Promise<void>((resolve) => {
+            const move = { from, to, start: now(), duration, frame: 0, resolve };
+            this.cameraMove = move;
+            move.frame = requestAnimationFrame(() => this.stepCamera(move));
+        });
+    }
+
+    private stepCamera(move: NonNullable<GraphGPU['cameraMove']>): void {
+        if (this.cameraMove !== move) return;
+        const p = Math.min(1, (now() - move.start) / move.duration);
+        const e = easeInOut(p);
+        const { from, to } = move;
+        // Zoom geometrically (each step zooms by the same factor), position linearly
+        this.camera.setZoom(from.zoom * Math.pow(to.zoom / from.zoom, e));
+        this.camera.setPosition(from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e);
+        if (p >= 1) this.stopCamera();
+        else move.frame = requestAnimationFrame(() => this.stepCamera(move));
+    }
+
+    /** Stop the camera move where it is (resolving it) */
+    private stopCamera(): void {
+        const move = this.cameraMove;
+        if (!move) return;
+        this.cameraMove = null;
+        if (move.frame) cancelAnimationFrame(move.frame);
+        move.resolve();
     }
 
     /**
@@ -1532,6 +1618,7 @@ export class GraphGPU {
      */
     destroy(): void {
         this.endTransition();
+        this.stopCamera();
         this.layout?.destroy();
         this.gpuLayout?.stop();
         this.gpuLayout?.destroy();
