@@ -1033,3 +1033,73 @@ describe('GraphGPU: highlightNeighbors', () => {
         c.remove();
     });
 });
+
+describe('GraphGPU: camera transitions', () => {
+    let clock = 0;
+    beforeEach(() => {
+        clock = 0;
+        vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('jumps by default', async () => {
+        await g.setView(3, 4, 2);
+        expect(g.getView()).toMatchObject({ x: 3, y: 4, zoom: 2 });
+    });
+
+    it('moves smoothly with animate, zooming geometrically', async () => {
+        g.setView(0, 0, 1);
+        const done = g.setView(10, -20, 4, { animate: 1000 });
+        expect(g.getView()).toMatchObject({ x: 0, y: 0, zoom: 1 }); // starts where it was
+        clock = 500;
+        flushFrames(1);
+        // Halfway (eased: the midpoint at t = 0.5); zoom: the geometric mean
+        expect(g.getView().x).toBeCloseTo(5);
+        expect(g.getView().y).toBeCloseTo(-10);
+        expect(g.getView().zoom).toBeCloseTo(2);
+        clock = 1000;
+        flushFrames(1);
+        await done;
+        expect(g.getView()).toMatchObject({ x: 10, y: -20, zoom: 4 });
+        expect(frames.size).toBe(0);
+    });
+
+    it('animates fitView, focusNode and resetView', async () => {
+        const id = g.put('n', { name: 'far' }, { x: 50, y: 50 });
+        for (const move of [
+            () => g.focusNode(id, 2, { animate: true }),
+            () => g.fitView(0.1, [id], { animate: true }),
+            () => g.resetView({ animate: true }),
+        ]) {
+            const before = g.getView();
+            clock = 0;
+            const done = move();
+            expect(g.getView()).toEqual(before);
+            clock = 400; // the default duration
+            flushFrames(1);
+            await done;
+        }
+        expect(g.getView()).toMatchObject({ x: 0, y: 0, zoom: 1 });
+    });
+
+    it('stops where it is when the user pans or zooms, or another move starts', async () => {
+        const first = g.setView(10, 0, 1, { animate: 1000 });
+        clock = 500;
+        flushFrames(1);
+        const controls = (g as unknown as { controls: { emit(type: string, target: unknown): void } }).controls;
+        controls.emit('canvas:pan', null);
+        await first; // resolved, cut short
+        expect(g.getView().x).toBeCloseTo(5);
+        clock = 1000;
+        flushFrames(1);
+        expect(g.getView().x).toBeCloseTo(5); // stays there
+
+        const second = g.setView(0, 0, 1, { animate: 1000 });
+        const third = g.setView(-5, 0, 1, { animate: 1000 });
+        await second; // replaced: resolved
+        clock = 2000;
+        flushFrames(1);
+        await third;
+        expect(g.getView().x).toBeCloseTo(-5);
+    });
+});
