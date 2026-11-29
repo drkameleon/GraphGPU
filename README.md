@@ -106,6 +106,8 @@ new GraphGPU({
     maxEdges?: number,          // initial capacity (grows automatically), default: 8192
     autoResize?: boolean,       // follow canvas size changes, default: true
     edgeWidth?: number,         // fixed edge width in CSS px (default: scales with node size)
+    seed?: number,              // initial positions of nodes added without x/y, default: 1 (same graph →
+                                // same picture; keyed nodes are placed by key, in any insertion order)
     layout?: LayoutOptions,     // defaults for every layout, e.g. { useWorker: true }; with a `type`
                                 // ('force' | 'force-gpu' | 'circular' | 'grid'), that layout also runs
                                 // by itself once there are nodes after init()
@@ -166,7 +168,7 @@ Node and edge ids are never reused: once a node is removed, its id stops working
 | `fitView(padding?, nodes?)` | Fit camera to show all nodes (or just `nodes`, e.g. the selection) |
 | `focusNode(id, zoom?)` | Center the camera on a node, optionally zooming |
 | `setView(x, y, zoom?)` / `getView()` / `resetView()` | Set / read / reset the camera |
-| `resetPositions()` | Randomize all node positions |
+| `resetPositions()` | Randomize all node positions (seeded: reproducible) |
 | `resize()` | Re-read the canvas size (automatic unless `autoResize: false`) |
 
 #### Appearance

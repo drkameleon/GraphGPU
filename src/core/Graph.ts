@@ -12,6 +12,7 @@ import type {
 } from '../types';
 import { TagColorMap } from '../utils/palette';
 import { parseColor, writeColorToBuffer, type RGBA } from '../utils/color';
+import { seededRandom, hashPoint } from '../utils/random';
 
 // -----------------------------------------------------------
 // Buffer growth strategy
@@ -20,6 +21,9 @@ import { parseColor, writeColorToBuffer, type RGBA } from '../utils/color';
 const GROWTH_FACTOR = 2;
 const DEFAULT_MAX_NODES = 4096;
 const DEFAULT_MAX_EDGES = 8192;
+
+/** Seed for initial positions, when none is given */
+const DEFAULT_SEED = 1;
 
 // -----------------------------------------------------------
 // Handles: slot + generation
@@ -167,6 +171,10 @@ export class Graph {
     // --- Default node size ---
     private defaultNodeSize: number;
 
+    // --- Initial positions: seeded, so a graph always looks the same ---
+    private readonly seed: number;
+    private random: () => number;
+
     // --- Removal listeners (selection, hover... must forget removed ids) ---
     private removalListeners: GraphRemovalListener[] = [];
 
@@ -175,8 +183,11 @@ export class Graph {
         maxEdges?: number;
         nodeSize?: number;
         palette?: string;
+        seed?: number;
     }) {
         this.nodeCapacity = opts?.maxNodes ?? DEFAULT_MAX_NODES;
+        this.seed = opts?.seed ?? DEFAULT_SEED;
+        this.random = seededRandom(this.seed);
         this.edgeCapacity = opts?.maxEdges ?? DEFAULT_MAX_EDGES;
         this.defaultNodeSize = opts?.nodeSize ?? 6;
 
@@ -332,9 +343,17 @@ export class Graph {
         this.liveNodes++;
         this.structureVersion++;
 
-        // Position
-        const px = input.x ?? (Math.random() - 0.5) * 2;
-        const py = input.y ?? (Math.random() - 0.5) * 2;
+        // Position: given, or seeded (from the key if there is one,
+        // so a keyed node gets the same spot in any insertion order)
+        let px = input.x;
+        let py = input.y;
+        if (px === undefined || py === undefined) {
+            const [u, v] = input.key !== undefined
+                ? hashPoint(input.key, this.seed)
+                : [this.random(), this.random()];
+            px ??= (u - 0.5) * 2;
+            py ??= (v - 0.5) * 2;
+        }
         this.positions[id * 2] = px;
         this.positions[id * 2 + 1] = py;
         this.positionEdits?.set(id, [px, py]);
@@ -881,6 +900,8 @@ export class Graph {
         this.edgeKeyIndex.clear();
         this.edgeKeys.length = 0;
         this.tagColors.clear();
+        // Start over: the same nodes added again land on the same spots
+        this.random = seededRandom(this.seed);
         this.dirtyNodes = true;
         this.dirtyNodeAttributes = true;
         this.dirtyEdges = true;
@@ -910,11 +931,15 @@ export class Graph {
         this.dirtyEdges = true;
     }
 
-    /** Re-randomize positions of all active nodes (for layout restart) */
+    /**
+     * Re-randomize positions of all active nodes (for layout restart).
+     * Seeded too: each call gives a new arrangement, but the sequence
+     * is the same on every run.
+     */
     resetPositions(): void {
         for (const id of this.activeNodeIds()) {
-            const x = (Math.random() - 0.5) * 2;
-            const y = (Math.random() - 0.5) * 2;
+            const x = (this.random() - 0.5) * 2;
+            const y = (this.random() - 0.5) * 2;
             this.positions[id * 2] = x;
             this.positions[id * 2 + 1] = y;
             this.positionEdits?.set(id, [x, y]);

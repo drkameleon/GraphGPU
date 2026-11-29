@@ -6,6 +6,8 @@ import { describe, it, expect } from 'vitest';
 import { Graph } from '../src/core/Graph';
 import { parseColor } from '../src/utils/color';
 import { seededRandom } from './helpers';
+import { ForceLayout } from '../src/layout/ForceLayout';
+import { hashPoint } from '../src/utils/random';
 
 describe('Graph: nodes', () => {
     it('assigns sequential ids', () => {
@@ -655,5 +657,104 @@ describe('Graph: handles', () => {
         expect(g.nodeSlot(g.nodeHandle(b))).toBe(b);
         expect(g.getNode(b)!.id).toBe(g.nodeHandle(b));
         for (const bad of [-1, 1.5, NaN, Infinity]) expect(g.nodeSlot(bad)).toBe(-1);
+    });
+});
+
+describe('Graph: seeded positions', () => {
+    const positionsOf = (g: Graph) => Array.from(g.positions.subarray(0, g.nodeSlots * 2));
+
+    function build(seed?: number, keys: string[] = []): Graph {
+        const g = new Graph({ seed });
+        for (let i = 0; i < 20; i++) g.addNode({ tag: 't' });
+        for (const key of keys) g.addNode({ tag: 't', key });
+        return g;
+    }
+
+    it('gives the same positions on every run', () => {
+        expect(positionsOf(build())).toEqual(positionsOf(build()));
+        expect(positionsOf(build(42))).toEqual(positionsOf(build(42)));
+    });
+
+    it('gives different positions for different seeds', () => {
+        expect(positionsOf(build(1))).not.toEqual(positionsOf(build(2)));
+    });
+
+    it('keeps positions in [-1, 1]', () => {
+        const g = build(7, ['a', 'b', 'c']);
+        for (const v of positionsOf(g)) {
+            expect(v).toBeGreaterThanOrEqual(-1);
+            expect(v).toBeLessThan(1);
+        }
+    });
+
+    it('places a keyed node by its key, whatever the insertion order', () => {
+        const a = new Graph({ seed: 3 });
+        const b = new Graph({ seed: 3 });
+        const keys = ['n:1', 'n:2', 'n:3', 'n:4'];
+        for (const key of keys) a.addNode({ tag: 't', key });
+        b.addNode({ tag: 't' }); // an unkeyed node first shifts nothing
+        for (const key of [...keys].reverse()) b.addNode({ tag: 't', key });
+        for (const key of keys) {
+            const na = a.getNode(a.nodeSlotByKey(key)!)!;
+            const nb = b.getNode(b.nodeSlotByKey(key)!)!;
+            expect([nb.x, nb.y]).toEqual([na.x, na.y]);
+        }
+    });
+
+    it('keeps a given coordinate and seeds only the missing one', () => {
+        const g = new Graph();
+        const id = g.addNode({ tag: 't', x: 5 });
+        expect(g.getNode(id)!.x).toBe(5);
+        expect(Math.abs(g.getNode(id)!.y)).toBeLessThanOrEqual(1);
+    });
+
+    it('starts over after clear()', () => {
+        const g = build(9);
+        const before = positionsOf(g);
+        g.clear();
+        for (let i = 0; i < 20; i++) g.addNode({ tag: 't' });
+        expect(positionsOf(g)).toEqual(before);
+    });
+
+    it('resetPositions() gives a new but reproducible arrangement', () => {
+        const a = build(5);
+        const b = build(5);
+        const before = positionsOf(a);
+        a.resetPositions();
+        b.resetPositions();
+        expect(positionsOf(a)).not.toEqual(before);
+        expect(positionsOf(a)).toEqual(positionsOf(b));
+    });
+
+    it('spreads hashed keys evenly', () => {
+        // 4×4 buckets over 4000 keys: each should get ~250
+        const buckets = new Array(16).fill(0);
+        for (let i = 0; i < 4000; i++) {
+            const [u, v] = hashPoint(`node-${i}`, 1);
+            buckets[Math.floor(u * 4) * 4 + Math.floor(v * 4)]++;
+        }
+        for (const count of buckets) {
+            expect(count).toBeGreaterThan(180);
+            expect(count).toBeLessThan(320);
+        }
+    });
+
+    it('runs the force layout deterministically, coincident nodes included', () => {
+        const run = () => {
+            const g = new Graph();
+            for (let i = 0; i < 30; i++) g.addNode({ tag: 't' });
+            // Two pairs on the very same spot
+            g.addNode({ tag: 't', x: 0, y: 0 });
+            g.addNode({ tag: 't', x: 0, y: 0 });
+            for (let i = 0; i < 29; i++) g.addEdge({ tag: 'e', source: i, target: i + 1 });
+            for (const theta of [0, 0.5]) {
+                const layout = new ForceLayout(g, { barnesHutTheta: theta });
+                layout.step(50);
+            }
+            return positionsOf(g);
+        };
+        const first = run();
+        expect(first.every(Number.isFinite)).toBe(true);
+        expect(run()).toEqual(first);
     });
 });

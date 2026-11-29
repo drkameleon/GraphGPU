@@ -86,6 +86,7 @@ export class GraphGPU {
             maxNodes: options.maxNodes,
             maxEdges: options.maxEdges,
             nodeSize: options.nodeSize,
+            seed: options.seed,
             palette: typeof options.palette === 'string'
                 ? options.palette
                 : options.palette?.name,
