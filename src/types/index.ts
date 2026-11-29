@@ -370,8 +370,9 @@ export interface GraphGPUError {
      * - `out-of-memory`: an allocation failed
      * - `internal`: the implementation failed (e.g. a shader too complex)
      * - `device-lost`: the device was lost and couldn't be recovered
+     * - `limit`: the graph doesn't fit the device's limits (only part of it is drawn)
      */
-    kind: 'validation' | 'out-of-memory' | 'internal' | 'device-lost';
+    kind: 'validation' | 'out-of-memory' | 'internal' | 'device-lost' | 'limit';
     message: string;
 }
 

@@ -11,6 +11,7 @@ import { Camera } from './Camera';
 import type { PositionTarget } from '../layout/GPUForceLayout';
 import { NODE_SHADER, EDGE_SHADER } from '../shaders';
 import { parseColor } from '../utils/color';
+import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits';
 
 // -----------------------------------------------------------
 // Uniform buffer layouts (std140 aligned)
@@ -196,7 +197,7 @@ export class Renderer implements PositionTarget {
                 if (!adapter) unavailable();
                 return false;
             }
-            device = await adapter.requestDevice();
+            device = await requestDevice(adapter);
         } catch {
             unavailable();
             return false;
@@ -223,6 +224,7 @@ export class Renderer implements PositionTarget {
         }
 
         this.device = device;
+        this.limits = deviceLimits(device);
         this.reportedErrors.clear();
         device.lost?.then((info) => this.handleDeviceLost(device, info));
         // Errors nobody captured (validation, out of memory...)
@@ -286,6 +288,32 @@ export class Renderer implements PositionTarget {
 
     /** Called on GPU errors (by the owner: options.onError / the error event) */
     onError?: (error: GraphGPUError) => void;
+
+    /** The device's limits: graphs that don't fit are drawn in part, and reported */
+    private limits: DeviceLimits = DEFAULT_LIMITS;
+
+    /** Most node slots the buffers can hold: colors are 16 B per node, positions a storage binding */
+    private maxNodeSlots(): number {
+        return Math.min(Math.floor(this.limits.maxBufferSize / 16), Math.floor(this.limits.maxStorageBufferBindingSize / 8));
+    }
+
+    /** Most edge slots the edge buffer can hold (12 B per edge) */
+    private maxEdgeSlots(): number {
+        return Math.floor(this.limits.maxBufferSize / 12);
+    }
+
+    /** The graph has more of something than the device can hold */
+    private reportLimit(what: 'nodes' | 'edges', count: number, max: number): void {
+        const limit = what === 'nodes'
+            ? `maxBufferSize ${formatBytes(this.limits.maxBufferSize)}, maxStorageBufferBindingSize ${formatBytes(this.limits.maxStorageBufferBindingSize)}`
+            : `maxBufferSize ${formatBytes(this.limits.maxBufferSize)}`;
+        this.reportError('limit', `graphGPU: ${count} ${what} don't fit this GPU's buffers (${limit}): only the first ${max} are drawn`);
+    }
+
+    /** Report an error (once per device), e.g. for layouts on this device */
+    report(kind: GraphGPUError['kind'], message: string): void {
+        this.reportError(kind, message);
+    }
 
     /** Messages already reported on this device */
     private reportedErrors = new Set<string>();
@@ -514,7 +542,7 @@ export class Renderer implements PositionTarget {
     }
 
     private reallocNodeBuffers(capacity: number): void {
-        const cap = Math.max(capacity, 256);
+        const cap = Math.min(Math.max(capacity, 256), this.maxNodeSlots());
         const oldPositions = this.gpuPositions;
         const oldCapacity = this.gpuNodeCapacity;
         this.gpuColors?.destroy();
@@ -555,7 +583,7 @@ export class Renderer implements PositionTarget {
     }
 
     private reallocEdgeBuffers(capacity: number): void {
-        const cap = Math.max(capacity, 512);
+        const cap = Math.min(Math.max(capacity, 512), this.maxEdgeSlots());
         this.gpuEdges?.destroy();
         this.gpuEdges = this.createBuffer({
             size: cap * 3 * 4, // src, tgt, packed color
@@ -572,12 +600,15 @@ export class Renderer implements PositionTarget {
      * and sizes only when they changed, selection only when it did.
      */
     private uploadNodeData(): void {
-        const n = this.graph.nodeSlots;
+        const slots = this.graph.nodeSlots;
         let all = this.graph.dirtyNodeAttributes;
-        if (n > this.gpuNodeCapacity) {
-            this.reallocNodeBuffers(n * 2);
+        if (slots > this.gpuNodeCapacity && this.gpuNodeCapacity < this.maxNodeSlots()) {
+            this.reallocNodeBuffers(slots * 2);
             all = true; // fresh buffers
         }
+        // What doesn't fit the device isn't drawn
+        const n = Math.min(slots, this.gpuNodeCapacity);
+        if (n < slots) this.reportLimit('nodes', this.graph.numNodes, n);
 
         // Grow selection buffer if needed
         if (this.selectionData.length < n) {
@@ -633,12 +664,15 @@ export class Renderer implements PositionTarget {
      */
     private uploadEdgeData(): void {
         const edits = this.graph.takeEdgeEdits();
-        const edgeCount = this.graph.edgeSlots;
+        const slots = this.graph.edgeSlots;
         let full = edits === null || !this.edgesUploaded;
-        if (edgeCount > this.gpuEdgeCapacity) {
-            this.reallocEdgeBuffers(edgeCount * 2);
+        if (slots > this.gpuEdgeCapacity && this.gpuEdgeCapacity < this.maxEdgeSlots()) {
+            this.reallocEdgeBuffers(slots * 2);
             full = true;
         }
+        // What doesn't fit the device isn't drawn
+        const edgeCount = Math.min(slots, this.gpuEdgeCapacity);
+        if (edgeCount < slots) this.reportLimit('edges', this.graph.numEdges, edgeCount);
         // Many edits (of a big part of the edges): one big write beats lots of small ones
         if (!full && edits!.length > MIN_EDGE_PATCHES && edits!.length > edgeCount / 8) full = true;
 
@@ -803,7 +837,7 @@ export class Renderer implements PositionTarget {
         }
 
         // Draw nodes
-        const nodeCount = this.graph.nodeSlots;
+        const nodeCount = Math.min(this.graph.nodeSlots, this.gpuNodeCapacity);
         if (nodeCount > 0) {
             pass.setPipeline(this.nodePipeline);
             pass.setBindGroup(0, this.nodeBindGroup);
@@ -1456,9 +1490,20 @@ function packColor(r: number, g: number, b: number, selected: boolean = false): 
     return (to8(r) | (to8(g) << 8) | (to8(b) << 16) | (alpha << 24)) >>> 0;
 }
 
-/** A byte count, human-readable */
-function formatBytes(bytes: number): string {
-    return bytes >= 1 << 20 ? `${(bytes / (1 << 20)).toFixed(0)} MiB` : `${(bytes / 1024).toFixed(0)} KiB`;
+/**
+ * A device with as much as the GPU allows of the limits we need, not
+ * WebGPU's (small) defaults; with the defaults if that's refused
+ */
+async function requestDevice(adapter: GPUAdapter): Promise<GPUDevice> {
+    const limits = requiredLimits(adapter);
+    if (Object.keys(limits).length > 0) {
+        try {
+            return await adapter.requestDevice({ requiredLimits: limits });
+        } catch {
+            // Fall through
+        }
+    }
+    return await adapter.requestDevice();
 }
 
 /** CSS rgba() string from a 0-1 RGBA tuple */

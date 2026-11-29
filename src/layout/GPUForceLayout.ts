@@ -21,6 +21,7 @@ import {
 } from '../shaders/index';
 import { resolveLayoutOptions, springFactor, baseMass, DEFAULT_RADIUS_SCALE } from './options';
 import type { Graph } from '../core/Graph';
+import { deviceLimits, formatBytes, type DeviceLimits } from '../core/limits';
 
 export interface GPUForceConfig {
     gravitationalConstant: number;
@@ -168,6 +169,10 @@ export class GPUForceLayout {
     onStart?: () => void;
     onTick?: (iteration: number) => void;
     onStop?: () => void;
+    /** The graph grew past the device's limits while running (the layout stops) */
+    onError?: (message: string) => void;
+
+    private limits: DeviceLimits;
 
     constructor(
         device: GPUDevice,
@@ -180,7 +185,43 @@ export class GPUForceLayout {
         this.config = { ...DEFAULTS, ...resolveLayoutOptions<Partial<GPUForceConfig>>(opts) };
         this.target = target ?? null;
         this.ownsPositions = !this.target;
+        this.limits = deviceLimits(device);
         this.init();
+    }
+
+    // =========================================================
+    // Device limits
+    // =========================================================
+
+    /** Most node slots: per-node buffers are up to 8 B a node, one dispatch covers them all */
+    private maxNodes(): number {
+        const l = this.limits;
+        return Math.min(
+            Math.floor(Math.min(l.maxStorageBufferBindingSize, l.maxBufferSize) / 8),
+            l.maxComputeWorkgroupsPerDimension * WORKGROUP_SIZE,
+        );
+    }
+
+    /** Most edge slots: the neighbor lists hold every edge twice, 8 B each */
+    private maxEdges(): number {
+        const l = this.limits;
+        return Math.floor(Math.min(l.maxStorageBufferBindingSize, l.maxBufferSize) / 16);
+    }
+
+    /** Why the graph doesn't fit this device (null if it does) */
+    fitProblem(): string | null {
+        const n = this.graph.nodeSlots, e = this.graph.edgeSlots;
+        const l = this.limits;
+        if (n > this.maxNodes()) {
+            return `graphGPU: ${n} nodes are too many for the GPU layout on this device ` +
+                `(maxStorageBufferBindingSize ${formatBytes(l.maxStorageBufferBindingSize)}, ` +
+                `maxComputeWorkgroupsPerDimension ${l.maxComputeWorkgroupsPerDimension})`;
+        }
+        if (e > this.maxEdges()) {
+            return `graphGPU: ${e} edges are too many for the GPU layout on this device ` +
+                `(${formatBytes(e * 16)} of neighbor lists, maxStorageBufferBindingSize ${formatBytes(l.maxStorageBufferBindingSize)})`;
+        }
+        return null;
     }
 
     private init(): void {
@@ -224,8 +265,10 @@ export class GPUForceLayout {
     private allocateBuffers(): void {
         // Grow with headroom, so adding nodes one by one doesn't
         // reallocate every time
-        const nNodes = Math.max(64, this.graph.nodeSlots * 2);
-        const nEdges = Math.max(64, this.graph.edgeSlots * 2);
+        // (no more than the device can hold: graphs that don't fit
+        // never get uploaded, see fitProblem())
+        const nNodes = Math.min(Math.max(64, this.graph.nodeSlots * 2), this.maxNodes());
+        const nEdges = Math.min(Math.max(64, this.graph.edgeSlots * 2), this.maxEdges());
 
         if (this.ownsPositions) this.positionsBuffer?.destroy();
         this.velocitiesBuffer?.destroy();
@@ -722,8 +765,14 @@ export class GPUForceLayout {
         return this.calmReadbacks >= STABLE_READBACKS;
     }
 
+    /**
+     * Start stepping, one batch per frame. Throws a RangeError if the
+     * graph doesn't fit the device's limits.
+     */
     async start(): Promise<void> {
         if (this.running || this.destroyed) return;
+        const problem = this.fitProblem();
+        if (problem) throw new RangeError(problem);
         this.running = true;
         this.iteration = 0;
         this.lastSample = null;
@@ -739,6 +788,14 @@ export class GPUForceLayout {
             if (!this.running || generation !== this.generation) return;
             // The renderer may have reallocated the shared buffer since
             this.refreshSharedBuffer();
+            if (this.uploadedVersion !== this.graph.structureVersion) {
+                const problem = this.fitProblem();
+                if (problem) {
+                    this.finish();
+                    this.onError?.(problem);
+                    return;
+                }
+            }
             this.syncWithGraph();
             this.dispatchSteps(this.config.stepsPerFrame);
             this.iteration += this.config.stepsPerFrame;
@@ -790,6 +847,8 @@ export class GPUForceLayout {
 
     async step(n: number): Promise<void> {
         if (this.destroyed) return;
+        const problem = this.fitProblem();
+        if (problem) throw new RangeError(problem);
         this.uploadData();
         this.prepareGrid();
         this.uploadParams();
