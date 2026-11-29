@@ -25,6 +25,13 @@ import { PALETTES } from './utils/palette';
 import { parseColor } from './utils/color';
 import { hashPoint } from './utils/random';
 
+/** Default layout transition duration (applyLayout with animate: true), ms */
+const DEFAULT_TRANSITION_MS = 500;
+
+const now: () => number = typeof performance !== 'undefined'
+    ? () => performance.now()
+    : () => Date.now();
+
 /** Options for put() */
 export interface PutOptions {
     x?: number;
@@ -148,6 +155,7 @@ export class GraphGPU {
                 this.pins.clear();
                 this.renderer.clearSelection();
                 this.renderer.clearEdgeSelection();
+                this.endTransition();
                 // A new graph: its first load isn't laid out yet
                 this.fresh.clear();
                 this.placing = false;
@@ -669,6 +677,7 @@ export class GraphGPU {
      * Stop the current layout (CPU or GPU).
      */
     stopLayout(): void {
+        this.endTransition();
         this.layout?.stop();
         this.stopGPULayout();
     }
@@ -827,15 +836,23 @@ export class GraphGPU {
         opts?: Omit<StructuredLayoutOptions, 'roots' | 'value'> & {
             roots?: NodeRef[];
             value?: (node: Node) => number;
+            /**
+             * Move nodes there smoothly instead of jumping: duration in
+             * ms (true: 500). The returned promise resolves once they
+             * arrive (or the move is cut short by another layout).
+             */
+            animate?: boolean | number;
         },
-    ): void {
+    ): Promise<void> {
         this.autoLayoutPending = false;
         this.stopLayout();
+        const duration = opts?.animate === true ? DEFAULT_TRANSITION_MS : Number(opts?.animate ?? 0);
+        const from = duration > 0 ? this.graph.positions.slice(0, this.graph.nodeSlots * 2) : null;
         // Default spacing: 1.5× the biggest node's diameter, so nodes never overlap
         let maxSize = 0;
         for (const id of this.graph.activeNodeIds()) maxSize = Math.max(maxSize, this.graph.sizes[id]);
         const spacing = opts?.spacing ?? Math.max(0.02, maxSize * this.renderer.getNodeScale() * 0.01 * 2 * 1.5);
-        const { roots, value, ...rest } = opts ?? {};
+        const { roots, value, animate: _animate, ...rest } = opts ?? {};
         const options: StructuredLayoutOptions = {
             ...rest,
             spacing,
@@ -851,6 +868,101 @@ export class GraphGPU {
             case 'radial': radialLayout(this.graph, options); break;
             case 'concentric': concentricLayout(this.graph, options); break;
         }
+        return from ? this.animateTo(from, duration) : Promise.resolve();
+    }
+
+    // =========================================================
+    // Layout transitions
+    // =========================================================
+
+    /** The running transition: per node, where it started and where it's going */
+    private transition: {
+        slots: Int32Array;
+        from: Float32Array;
+        to: Float32Array;
+        /** Last written positions: a node moved by anything else drops out */
+        last: Float32Array;
+        start: number;
+        duration: number;
+        frame: number;
+        resolve: () => void;
+    } | null = null;
+
+    /**
+     * Move every node from `from` (positions before the layout) to
+     * where the layout just put it, over `duration` ms (ease in-out).
+     */
+    private animateTo(from: Float32Array, duration: number): Promise<void> {
+        const g = this.graph;
+        const slots: number[] = [];
+        for (const slot of g.activeNodeIds()) {
+            // Nodes added since `from` was taken have nowhere to come from
+            if (slot * 2 + 1 < from.length) slots.push(slot);
+        }
+        const count = slots.length;
+        const t = {
+            slots: Int32Array.from(slots),
+            from: new Float32Array(count * 2),
+            to: new Float32Array(count * 2),
+            last: new Float32Array(count * 2),
+            start: now(),
+            duration,
+            frame: 0,
+            resolve: () => {},
+        };
+        for (let k = 0; k < count; k++) {
+            const s = slots[k];
+            t.from[k * 2] = from[s * 2];
+            t.from[k * 2 + 1] = from[s * 2 + 1];
+            t.to[k * 2] = g.positions[s * 2];
+            t.to[k * 2 + 1] = g.positions[s * 2 + 1];
+        }
+        const done = new Promise<void>((resolve) => { t.resolve = resolve; });
+        this.transition = t;
+        this.stepTransition(0); // back to the start, then animate from there
+        if (this.transition === t) t.frame = requestAnimationFrame(() => this.tickTransition(t));
+        return done;
+    }
+
+    private tickTransition(t: NonNullable<GraphGPU['transition']>): void {
+        if (this.transition !== t) return;
+        const p = Math.min(1, (now() - t.start) / t.duration);
+        this.stepTransition(p);
+        if (p >= 1) this.endTransition();
+        else t.frame = requestAnimationFrame(() => this.tickTransition(t));
+    }
+
+    /** Put every node `p` (0..1) of the way, eased */
+    private stepTransition(p: number): void {
+        const t = this.transition!;
+        const g = this.graph;
+        const pos = g.positions;
+        const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2; // ease in-out cubic
+        for (let k = 0; k < t.slots.length; k++) {
+            const s = t.slots[k];
+            if (s < 0) continue;
+            // Removed, or moved by something else (a drag...): let go of it
+            if (!g.isNodeActive(s) || (p > 0 && (pos[s * 2] !== t.last[k * 2] || pos[s * 2 + 1] !== t.last[k * 2 + 1]))) {
+                t.slots[k] = -1;
+                continue;
+            }
+            g.setNodePosition(
+                s,
+                t.from[k * 2] + (t.to[k * 2] - t.from[k * 2]) * e,
+                t.from[k * 2 + 1] + (t.to[k * 2 + 1] - t.from[k * 2 + 1]) * e,
+            );
+            t.last[k * 2] = pos[s * 2];
+            t.last[k * 2 + 1] = pos[s * 2 + 1];
+        }
+    }
+
+    /** Stop the transition where it is (nodes stay put) and resolve it */
+    private endTransition(): void {
+        const t = this.transition;
+        if (!t) return;
+        this.transition = null;
+        if (t.frame) cancelAnimationFrame(t.frame);
+        t.resolve();
     }
 
     /**
@@ -1204,6 +1316,7 @@ export class GraphGPU {
      * Destroy everything - GPU resources, event listeners, etc.
      */
     destroy(): void {
+        this.endTransition();
         this.layout?.destroy();
         this.gpuLayout?.stop();
         this.gpuLayout?.destroy();
