@@ -12,7 +12,7 @@ import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
 import { Camera } from './core/Camera';
 import { InteractionController, type PinnableLayout } from './interaction/Controls';
-import { ForceLayout } from './layout/ForceLayout';
+import { ForceLayout, type StabilizeOptions } from './layout/ForceLayout';
 import { GPUForceLayout, type GPUForceConfig } from './layout/GPUForceLayout';
 import { resolveLayoutOptions } from './layout/options';
 import { WorkerForceLayout, AUTO_WORKER_NODES } from './layout/WorkerForceLayout';
@@ -488,6 +488,34 @@ export class GraphGPU {
         } else {
             this.layout.start();
         }
+    }
+
+    /**
+     * Run the CPU force layout until it settles (or for `iterations`
+     * ticks), as fast as it goes rather than one frame at a time,
+     * yielding to the page in between: e.g. to lay a graph out before
+     * showing it. Big graphs run in a worker (see `useWorker`). Stops
+     * any running layout; stopLayout() cancels it. Resolves with the
+     * ticks run.
+     *
+     * @example
+     *   await g.stabilize({ onProgress: (i) => bar.value = i });
+     *   g.fitView();
+     */
+    async stabilize(opts?: Parameters<GraphGPU['startLayout']>[0] & StabilizeOptions): Promise<number> {
+        this.autoLayoutPending = false;
+        const wasAnimated = this.layout?.isAnimated() ?? false;
+        this.stopLayout();
+        this.layout?.destroy();
+
+        const { iterations, onProgress, ...layoutOpts } = opts ?? {};
+        const layout = this.createLayout(layoutOpts);
+        this.layout = layout;
+        const ticks = await layout.stabilize({ iterations, onProgress });
+
+        // Back to live physics, unless another layout took over meanwhile
+        if (wasAnimated && this.layout === layout) layout.setAnimated(true);
+        return ticks;
     }
 
     /**
@@ -1030,6 +1058,7 @@ export type { GraphRemovalListener } from './core/Graph';
 export { Camera } from './core/Camera';
 export { Renderer } from './core/Renderer';
 export { ForceLayout } from './layout/ForceLayout';
+export type { StabilizeOptions } from './layout/ForceLayout';
 export { GPUForceLayout } from './layout/GPUForceLayout';
 export { WorkerForceLayout } from './layout/WorkerForceLayout';
 export { circularLayout, gridLayout } from './layout/StaticLayouts';

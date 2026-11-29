@@ -157,6 +157,7 @@ Node and edge ids are never reused: once a node is removed, its id stops working
 |--------|-------------|
 | `startLayout(opts?)` | Start CPU force-directed layout (in a Web Worker for 2000+ nodes, or as `useWorker` says) |
 | `stopLayout()` | Stop the running layout |
+| `stabilize(opts?)` | Run the CPU layout until settled (or `iterations` ticks), as fast as it goes, yielding to the page in between (`onProgress(iteration, energy)`); resolves with the ticks run. E.g. `await g.stabilize(); g.fitView()` |
 | `stepLayout(n?)` | Run N layout steps synchronously, on the main thread (blocks until done) |
 | `startGPULayout(opts?)` | Start GPU compute layout (falls back to CPU if unavailable); stops by itself once settled |
 | `stopGPULayout()` | Stop and destroy GPU layout resources |

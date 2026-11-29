@@ -139,6 +139,37 @@ describe('GraphGPU: layout lifecycle', () => {
         big.destroy();
     });
 
+    it('stabilizes without animation frames', async () => {
+        const log: string[] = [];
+        g.on('layout:start', () => log.push('start'));
+        g.on('layout:stop', () => log.push('stop'));
+        const before = Array.from(g.positions.subarray(0, 40));
+        const ticks = await g.stabilize({ iterations: 12, minVelocity: 0 });
+        expect(ticks).toBe(12);
+        expect(Array.from(g.positions.subarray(0, 40))).not.toEqual(before);
+        expect(log).toEqual(['start', 'stop']);
+        expect(frames.size).toBe(0);
+    });
+
+    it('stabilize() replaces a running layout, and stopLayout() cancels it', async () => {
+        g.startLayout({ minVelocity: 0 });
+        const done = g.stabilize({ minVelocity: 0, frameBudget: 0, iterations: 100000 });
+        // The rAF loop is gone
+        flushFrames(1);
+        expect(frames.size).toBe(0);
+        await new Promise((r) => setTimeout(r, 0));
+        g.stopLayout();
+        expect(await done).toBeLessThan(100000);
+    });
+
+    it('stabilize() keeps animated mode', async () => {
+        g.setAnimated(true);
+        await g.stabilize({ iterations: 3 });
+        flushFrames(1);
+        expect(frames.size).toBe(1);
+        g.stopLayout();
+    });
+
     it('moves nodes while running', () => {
         const before = g.positions.slice(0, 40);
         g.startLayout();
