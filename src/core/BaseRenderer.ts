@@ -1172,9 +1172,11 @@ export abstract class BaseRenderer {
         const sizes = graph.sizes;
         const m = this.camera.matrix;
         const camZoomGlobal = Math.abs(m[0]);
+        // On-screen radius (CSS px), kept within the limits
+        const nodeScale = this.nodeScale;
         const minR = this.minNodeSize, maxR = this.maxNodeSize > 0 ? this.maxNodeSize : Infinity;
         const nodeRadius = (size: number) => size <= 0 ? 0
-            : Math.min(maxR, Math.max(minR, size * this.nodeScale * 0.01 * camZoomGlobal * cw * 0.5));
+            : Math.min(maxR, Math.max(minR, size * nodeScale * 0.01 * camZoomGlobal * cw * 0.5));
 
         // Labels only appear on nodes at least 16px in radius (and
         // edge labels only alongside them): skip everything otherwise
@@ -1204,7 +1206,11 @@ export abstract class BaseRenderer {
             const wy = positions[id * 2 + 1];
             SX[id] = (wx * m[0] + wy * m[4] + m[8] + 1) * 0.5 * cw;
             SY[id] = (-(wx * m[1] + wy * m[5] + m[9]) + 1) * 0.5 * ch;
-            R[id] = nodeRadius(sizes[id]);
+            // (inline: this runs for every node; same arithmetic as nodeRadius)
+            let r = sizes[id] * nodeScale * 0.01 * camZoomGlobal * cw * 0.5;
+            if (r < minR) r = sizes[id] > 0 ? minR : 0;
+            else if (r > maxR) r = maxR;
+            R[id] = r;
         }
 
         // ---- 2. Edge label candidates ----

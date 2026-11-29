@@ -206,6 +206,11 @@ export class Camera {
         };
     }
 
+    /** World units per canvas pixel (at the current zoom) */
+    worldPerPixel(): number {
+        return 2 / (this.zoomLevel * this.canvasHeight);
+    }
+
     /** Get current zoom level */
     getZoom(): number {
         return this.zoomLevel;
