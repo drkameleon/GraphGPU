@@ -598,3 +598,126 @@ describe('GraphGPU: pins', () => {
         g.setAnimated(false);
     });
 });
+
+describe('GraphGPU: placing new nodes', () => {
+    const at = (id: number): [number, number] => {
+        const n = g.what(id)!;
+        return [n.x, n.y];
+    };
+    const dist = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+    /** Lay the graph out (spreads it well beyond [-1, 1]), then stop */
+    function laidOut(): void {
+        g.stepLayout(1);
+        for (let i = 0; i < 20; i++) g.update(i, { x: i * 10, y: -i * 10 });
+    }
+
+    it('leaves the first load alone (nothing has a place yet)', () => {
+        const fresh = new GraphGPU({ canvas: document.createElement('canvas') });
+        const a = fresh.put('n', {});
+        const b = fresh.put('n', {});
+        const pa = [fresh.what(a)!.x, fresh.what(a)!.y];
+        const pb = [fresh.what(b)!.x, fresh.what(b)!.y];
+        fresh.link(a, 'e', b);
+        expect([fresh.what(a)!.x, fresh.what(a)!.y]).toEqual(pa);
+        expect([fresh.what(b)!.x, fresh.what(b)!.y]).toEqual(pb);
+        fresh.destroy();
+    });
+
+    it('puts a node linked after a layout next to its neighbor', () => {
+        laidOut();
+        const anchor = 15;
+        const n = g.put('n', {});
+        g.link(anchor, 'e', n);
+        expect(dist(at(n), at(anchor))).toBeLessThanOrEqual(0.2);
+        expect(dist(at(n), at(anchor))).toBeGreaterThanOrEqual(0.1);
+        // Either direction
+        const m = g.put('n', {});
+        g.link(m, 'e', anchor);
+        expect(dist(at(m), at(anchor))).toBeLessThanOrEqual(0.2);
+    });
+
+    it('puts a node with several neighbors between them', () => {
+        laidOut();
+        const n = g.put('n', {});
+        g.link(n, 'e', [4, 6]);
+        // Midpoint of (40, -40) and (60, -60), plus the small ring
+        expect(dist(at(n), [50, -50])).toBeLessThanOrEqual(0.2);
+    });
+
+    it('chains: a node linked to a just placed node goes next to it', () => {
+        laidOut();
+        const a = g.put('n', {});
+        const b = g.put('n', {});
+        g.link(a, 'e', b); // both fresh: nothing to go by yet
+        g.link(10, 'e', a);
+        expect(dist(at(a), [100, -100])).toBeLessThanOrEqual(0.2);
+        g.link(b, 'e', a);
+        // b moves next to a (the edge b-a was already there, this one places it)
+        expect(dist(at(b), at(a))).toBeLessThanOrEqual(0.2);
+    });
+
+    it('never moves nodes that have a place', () => {
+        laidOut();
+        const placed = at(3);
+        const n = g.put('n', {});
+        g.link(3, 'e', n);
+        expect(at(3)).toEqual(placed);
+        // Explicit coordinates are kept
+        const fixed = g.put('n', {}, { x: 500, y: 500 });
+        g.link(fixed, 'e', 7);
+        expect(at(fixed)).toEqual([500, 500]);
+    });
+
+    it('leaves a fresh node alone once something else moved it', () => {
+        laidOut();
+        const n = g.put('n', {});
+        g.update(n, { x: 300, y: 300 });
+        g.link(n, 'e', 2);
+        expect(at(n)).toEqual([300, 300]);
+    });
+
+    it('places next to `near` right away', () => {
+        laidOut();
+        const n = g.put('n', {}, { near: 12 });
+        expect(dist(at(n), [120, -120])).toBeLessThanOrEqual(0.2);
+        // ...and the first link refines it, between both
+        g.link(n, 'e', 14);
+        expect(dist(at(n), [130, -130])).toBeLessThanOrEqual(0.2);
+        // Also before any layout, and through upsert()
+        const fresh = new GraphGPU({ canvas: document.createElement('canvas') });
+        const a = fresh.put('n', {}, { x: 9, y: 9 });
+        const b = fresh.upsert('k', 'n', {}, { near: a });
+        expect(Math.hypot(fresh.what(b)!.x - 9, fresh.what(b)!.y - 9)).toBeLessThanOrEqual(0.2);
+        fresh.destroy();
+    });
+
+    it('spreads the neighbors of one node around it, the same way every run', () => {
+        laidOut();
+        const ids = Array.from({ length: 12 }, () => g.put('n', {}));
+        for (const id of ids) g.link(0, 'e', id);
+        const spots = ids.map(at);
+        const angles = new Set(spots.map(([x, y]) => Math.round(Math.atan2(y, x) * 4)));
+        expect(angles.size).toBeGreaterThan(6);
+
+        // Same graph, same moves: same spots
+        const h = new GraphGPU({ canvas: document.createElement('canvas') });
+        for (let i = 0; i < 20; i++) h.put('n', { name: `n${i}` });
+        h.stepLayout(1);
+        for (let i = 0; i < 20; i++) h.update(i, { x: i * 10, y: -i * 10 });
+        const again = Array.from({ length: 12 }, () => h.put('n', {}));
+        for (const id of again) h.link(0, 'e', id);
+        expect(again.map((id) => [h.what(id)!.x, h.what(id)!.y])).toEqual(spots);
+        h.destroy();
+    });
+
+    it('starts over after clear()', () => {
+        laidOut();
+        g.clear();
+        const a = g.put('n', {}, { x: 50, y: 50 });
+        const b = g.put('n', {});
+        const pb = at(b);
+        g.link(a, 'e', b);
+        expect(at(b)).toEqual(pb);
+    });
+});
