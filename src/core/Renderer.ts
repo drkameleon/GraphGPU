@@ -315,7 +315,8 @@ export class Renderer implements PositionTarget {
         if (scoped) device.pushErrorScope('out-of-memory');
         const buffer = device.createBuffer(desc);
         if (scoped) {
-            void device.popErrorScope().then((error) => {
+            // (Promise.resolve: some implementations answer synchronously)
+            void Promise.resolve(device.popErrorScope()).then((error) => {
                 if (error && device === this.device) {
                     this.reportGPUError(error, `couldn't allocate ${what} (${formatBytes(desc.size)})`);
                 }
