@@ -1462,12 +1462,17 @@ struct LabelParams {
   fixedColor: f32,    // 1: color for inside labels too
   halo: f32,          // 1: outlined
   ellipsis: u32,      // the ellipsis glyph
-  atlasWidth: f32,
-  atlasHeight: f32,
+  _pad0: f32,
+  _pad1: f32,
   _pad: f32,
   color: vec4f,       // text color (fixed), premultiplied no
   haloColor: vec4f,
   belowColor: vec4f,  // text color below nodes
+  edgeColor: vec4f,   // edge labels
+  edgeLabels: f32,    // 1: edge labels show (on, and some node is 16+ px)
+  edgeWidthPx: f32,   // CSS px: edge labels sit this + their font's half above the line
+  _pad2: f32,
+  _pad3: f32,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -1480,6 +1485,11 @@ struct LabelParams {
 @group(0) @binding(7) var<storage, read> nodeFlags: array<u32>;
 @group(0) @binding(8) var<storage, read> glyphs: array<vec4u>;
 @group(0) @binding(9) var<storage, read> metrics: array<vec4f>;   // x, y, width (atlas px), advance
+@group(0) @binding(10) var<storage, read> edges: array<vec4u>;    // edge instances (edge labels)
+
+${CURVES_WGSL}
+const ID_MASK: u32 = 0x3FFFFFFu;
+const EDGE_HIGHLIGHTED: u32 = 2u;
 
 const GLYPH_SIZE: f32 = ${GLYPH_SIZE}.0;
 const GLYPH_PAD: f32 = ${GLYPH_PAD}.0;
@@ -1587,7 +1597,7 @@ fn vs_label(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
 
   var out: LOut;
   out.position = vec4f(x / view.x * 2.0 - 1.0, 1.0 - y / view.y * 2.0, 0.0, 1.0);
-  out.uv = (m.xy + q * vec2f(m.z, GLYPH_CELL)) / vec2f(params.atlasWidth, params.atlasHeight);
+  out.uv = (m.xy + q * vec2f(m.z, GLYPH_CELL)) / vec2f(textureDimensions(atlas));
 
   var color = params.belowColor;
   if (inside) {
@@ -1605,6 +1615,93 @@ fn vs_label(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
   out.haloColor = vec4f(params.haloColor.rgb, params.haloColor.a * fade * params.halo);
   // A 3 px stroke: 1.5 px beyond the edge
   out.haloEdge = 0.5 - (1.5 / scale) / (2.0 * GLYPH_RADIUS);
+  return out;
+}
+
+/** On-screen radius of a node (CSS px), as the node pass draws it */
+fn radiusCss(size: f32) -> f32 {
+  let pxPerWorld = frame.camera.col1.y * frame.viewport.y * 0.5;
+  var px = max(size * frame.nodeScale * 0.01 * pxPerWorld, frame.minNodePx);
+  if (frame.maxNodePx > 0.0) { px = min(px, frame.maxNodePx); }
+  return select(px / frame.pixelRatio, 0.0, size <= 0.0);
+}
+
+/** World → CSS px from the top-left */
+fn toCss(p: vec2f) -> vec2f {
+  let cam = frame.camera;
+  let clip = vec2f(
+    p.x * cam.col0.x + p.y * cam.col1.x + cam.col2.x,
+    p.x * cam.col0.y + p.y * cam.col1.y + cam.col2.y,
+  );
+  let view = frame.viewport / frame.pixelRatio;
+  return vec2f((clip.x + 1.0) * 0.5 * view.x, (1.0 - clip.y) * 0.5 * view.y);
+}
+
+/**
+ * Edge labels (glyph instances as for nodes, by edge id): along the
+ * edge, upright, above the line at its middle (the curve's middle for
+ * curved edges); not on edges under 40 px, nor where the label would
+ * cover one of its end nodes
+ */
+@vertex
+fn vs_edge_label(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LOut {
+  let a = glyphs[ii * 2u];
+  let b = glyphs[ii * 2u + 1u];
+  let e = edges[a.x];
+  let alpha = e.z >> 24u;
+  if (params.visible < 0.5 || params.edgeLabels < 0.5 || alpha == 0u || b.z != 0u) { return none(); }
+  let src = e.x & ID_MASK;
+  let lane = e.x >> 26u;
+  let tgt = e.y;
+  let pa = nodePositions[src];
+  let pb = nodePositions[tgt];
+  let sa = toCss(pa);
+  let sb = toCss(pb);
+  let d = sb - sa;
+  if (dot(d, d) < 1600.0) { return none(); }
+
+  let mid = select(bezierAt(pa, pb, src, tgt, lane, 0.5).pos, (pa + pb) * 0.5, lane == 0u || src == tgt);
+  let anchor = toCss(mid);
+  let view = frame.viewport / frame.pixelRatio;
+  if (anchor.x < -80.0 || anchor.x > view.x + 80.0 || anchor.y < -40.0 || anchor.y > view.y + 40.0) { return none(); }
+
+  var angle = atan2(d.y, d.x);
+  if (angle > PI / 2.0) { angle -= PI; }
+  if (angle < -PI / 2.0) { angle += PI; }
+  let ra = radiusCss(nodeSizes[src]);
+  let rb = radiusCss(nodeSizes[tgt]);
+  let font = max(7.0, (ra + rb) * 0.5 * 0.28 * 0.65);
+  let scale = font / GLYPH_SIZE;
+  let width = bitcast<f32>(b.y);
+  let offset = params.edgeWidthPx * 0.5 + font * 0.55 + 3.0;
+  let cosA = cos(angle);
+  let sinA = sin(angle);
+
+  // The label's box (as on Canvas2D) must stay clear of both end nodes
+  let halfW = width * scale * 0.5 + 4.0;
+  let halfH = font * 0.6 + 4.0;
+  for (var k = 0u; k < 4u; k++) {
+    let local = vec2f(select(-halfW, halfW, (k & 1u) == 1u), -offset + select(-halfH, halfH, k >= 2u));
+    let corner = anchor + vec2f(cosA * local.x - sinA * local.y, sinA * local.x + cosA * local.y);
+    if (distance(corner, sa) < ra || distance(corner, sb) < rb) { return none(); }
+  }
+
+  let m = metrics[a.y];
+  let q = QUAD[vi];
+  let local = vec2f(
+    -width * scale * 0.5 + (bitcast<f32>(b.x) - GLYPH_PAD + q.x * m.z) * scale,
+    -offset + (q.y - 0.5) * GLYPH_CELL * scale,
+  );
+  let p = anchor + vec2f(cosA * local.x - sinA * local.y, sinA * local.x + cosA * local.y);
+
+  var out: LOut;
+  out.position = vec4f(p.x / view.x * 2.0 - 1.0, 1.0 - p.y / view.y * 2.0, 0.0, 1.0);
+  out.uv = (m.xy + q * vec2f(m.z, GLYPH_CELL)) / vec2f(textureDimensions(atlas));
+  var fade = 1.0;
+  if (frame.dim > 0.5 && ((alpha & 0x7Fu) & EDGE_HIGHLIGHTED) == 0u) { fade = DIM_OPACITY; }
+  out.color = vec4f(params.edgeColor.rgb, params.edgeColor.a * fade);
+  out.haloColor = vec4f(0.0);
+  out.haloEdge = 0.5;
   return out;
 }
 

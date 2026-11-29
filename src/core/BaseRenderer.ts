@@ -1338,16 +1338,7 @@ export abstract class BaseRenderer {
         // selected ones: skip everything otherwise
         // (cached until nodes change: moved, resized, added, hidden...)
         const version = graph.nodesVersion, visibility = graph.visibilityVersion;
-        if (this.labelMaxVersion !== version || this.labelMaxVisibility !== visibility) {
-            let max = 0;
-            for (let id = 0; id < slots; id++) {
-                if (sizes[id] > max && graph.isNodeVisible(id)) max = sizes[id];
-            }
-            this.labelMaxSize = max;
-            this.labelMaxVersion = version;
-            this.labelMaxVisibility = visibility;
-        }
-        const maxSize = this.labelMaxSize;
+        const maxSize = this.maxVisibleNodeSize();
         const maxRadius = nodeRadius(maxSize);
         // Nodes haven't moved since the last labeled frame (panning,
         // zooming a static graph): only look at the ones in view
@@ -1355,9 +1346,8 @@ export abstract class BaseRenderer {
         this.labelSeenVersion = version;
         this.labelSeenVisibility = visibility;
         if (maxRadius < Math.min(threshold, 16) && this.hovered < 0 && this.focused < 0 && !this.anySelected) return;
-        // Node labels on the GPU: only edge labels here (if any can show)
-        const gpuNodes = this.gpuNodeLabels;
-        if (gpuNodes && ((labelOpts?.edges ?? true) === false || maxRadius < 16)) return;
+        // Labels on the GPU: nothing left to draw here
+        if (this.gpuNodeLabels) return;
         if (labelOpts?.visibleAtZoom !== undefined && this.camera.getZoom() < labelOpts.visibleAtZoom) return;
         const family = labelOpts?.font ?? DEFAULT_FONT_FAMILY;
 
@@ -1433,17 +1423,8 @@ export abstract class BaseRenderer {
         const edgeLabels = labelOpts?.edges ?? true;
         const edgeProperty = typeof edgeLabels === 'object' ? edgeLabels.property : undefined;
         for (let eid = 0; eid < edgeSlots && edgeLabels !== false && maxRadius >= 16; eid++) {
-            let tag = graph.getEdgeTag(eid);
-            if (!tag) continue; // removed, or untagged
-            if (this.edgeCaption) {
-                tag = this.edgeCaption(eid) ?? tag;
-                if (!tag) continue;
-            }
-            if (edgeProperty !== undefined) {
-                const value = graph.getEdgeProperties(eid)?.[edgeProperty];
-                if (value === undefined || value === null || value === '') continue;
-                tag = String(value);
-            }
+            const tag = this.edgeLabelText(eid, edgeProperty);
+            if (tag === null) continue;
             const src = edgeIndices[eid * 2];
             const tgt = edgeIndices[eid * 2 + 1];
             if (!graph.isNodeActive(src) || !graph.isNodeActive(tgt)) continue;
@@ -1575,7 +1556,7 @@ export abstract class BaseRenderer {
         const haloSetting = labelOpts?.halo ?? below;
         const halo = haloSetting === false ? null
             : haloSetting === true ? this.backgroundCSS(0.85) : cssColor(haloSetting);
-        const labeled = gpuNodes ? 0 : lazy ? inViewCount : slots;
+        const labeled = lazy ? inViewCount : slots;
         for (let k = 0; k < labeled; k++) {
             const id = lazy ? inView![k] : k;
             const nodeScreenR = R[id];
@@ -1618,6 +1599,40 @@ export abstract class BaseRenderer {
         }
 
         lctx.restore();
+    }
+
+    /** The biggest visible node's size (cached until nodes change) */
+    protected maxVisibleNodeSize(): number {
+        const graph = this.graph;
+        const version = graph.nodesVersion, visibility = graph.visibilityVersion;
+        if (this.labelMaxVersion !== version || this.labelMaxVisibility !== visibility) {
+            const sizes = graph.sizes;
+            let max = 0;
+            for (let id = 0; id < graph.nodeSlots; id++) {
+                if (sizes[id] > max && graph.isNodeVisible(id)) max = sizes[id];
+            }
+            this.labelMaxSize = max;
+            this.labelMaxVersion = version;
+            this.labelMaxVisibility = visibility;
+        }
+        return this.labelMaxSize;
+    }
+
+    /** An edge's label text (null: none): its caption, a property, or its tag */
+    protected edgeLabelText(eid: number, property?: string): string | null {
+        const graph = this.graph;
+        let tag = graph.getEdgeTag(eid);
+        if (!tag) return null; // removed, or untagged
+        if (this.edgeCaption) {
+            tag = this.edgeCaption(eid) ?? tag;
+            if (!tag) return null;
+        }
+        if (property !== undefined) {
+            const value = graph.getEdgeProperties(eid)?.[property];
+            if (value === undefined || value === null || value === '') return null;
+            tag = String(value);
+        }
+        return tag;
     }
 
     /** A node's label text (null: none) */
