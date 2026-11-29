@@ -40,6 +40,9 @@ export interface ForceLayoutConfig {
     frameBudget: number;           // ms per animation frame (see advance())
 }
 
+/** Ticks before a run stops by itself, settled or not */
+export const DEFAULT_MAX_ITERATIONS = 1000;
+
 const DEFAULTS: ForceLayoutConfig = {
     // Tuned for GraphGPU coordinate space (positions in [-1, 1] range).
     gravitationalConstant: -0.25,  // moderate repulsion
@@ -52,7 +55,7 @@ const DEFAULTS: ForceLayoutConfig = {
     timestep: 0.35,                // smaller steps → stable integration
     maxVelocity: 0.06,             // prevent sudden jumps
     minVelocity: 0.0005,           // stabilization threshold
-    maxIterations: 1000,
+    maxIterations: DEFAULT_MAX_ITERATIONS,
     frameBudget: 8,                // ms per frame (see TICKS_PER_FRAME)
 };
 
@@ -76,6 +79,33 @@ const now: () => number = typeof performance !== 'undefined'
     : () => Date.now();
 
 /**
+ * Resolve on the next macrotask: lets the page handle input and
+ * render. MessageChannel, since nested setTimeout(0)s get clamped
+ * to 4 ms.
+ */
+export function nextTask(): Promise<void> {
+    if (typeof MessageChannel === 'undefined') {
+        return new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    return new Promise((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+            channel.port1.close();
+            resolve();
+        };
+        channel.port2.postMessage(null);
+    });
+}
+
+/** Options for stabilize() */
+export interface StabilizeOptions {
+    /** Max ticks (default: the layout's maxIterations) */
+    iterations?: number;
+    /** Called after every chunk of ticks */
+    onProgress?: (iteration: number, energy: number) => void;
+}
+
+/**
  * The parts of a Graph the layout reads and writes. A plain object
  * with these fields works too (e.g. the copy inside a Web Worker).
  */
@@ -93,6 +123,8 @@ export class ForceLayout {
     private iteration: number = 0;
     private calmTicks: number = 0;
     private frameId: number = 0;
+    /** Bumped by stop(): a stabilize() loop from before quits */
+    private runToken: number = 0;
 
     /** Barnes-Hut quadtree — reused across ticks (no re-allocation) */
     private quadTree: QuadTree;
@@ -201,10 +233,10 @@ export class ForceLayout {
     /**
      * Run one animation frame's worth of ticks: up to TICKS_PER_FRAME,
      * within the frame budget (at least one). `finished` once the
-     * layout has settled or used up its iterations (callers ignore
-     * it in animated mode).
+     * layout has settled or used up its iterations (`limit`, default:
+     * maxIterations; callers ignore it in animated mode).
      */
-    advance(): { energy: number; finished: boolean } {
+    advance(limit: number = this.config.maxIterations): { energy: number; finished: boolean } {
         let energy = 0;
         let settled = false;
         const budget = this.config.frameBudget;
@@ -213,13 +245,57 @@ export class ForceLayout {
             energy = this.tick();
             this.iteration++;
             settled = this.settled(energy);
-            if (i === TICKS_PER_FRAME) break;
+            if (i === TICKS_PER_FRAME || this.iteration >= limit) break;
             // Stop if another tick (as long as the average so far)
             // wouldn't fit in the budget
             const elapsed = now() - start;
             if (elapsed + elapsed / i > budget) break;
         }
-        return { energy, finished: settled || this.iteration >= this.config.maxIterations };
+        return { energy, finished: settled || this.iteration >= limit };
+    }
+
+    /**
+     * Run the layout until it settles (or for `iterations` ticks), as
+     * fast as it goes: in chunks of about `frameBudget` ms, yielding
+     * to the page in between (so it stays responsive, and renders the
+     * progress). Not paced by animation frames, so it gets there much
+     * sooner than start(). stop() cancels it. Resolves with the ticks
+     * run.
+     */
+    async stabilize(opts: StabilizeOptions = {}): Promise<number> {
+        this.stop();
+        const token = this.runToken;
+        const limit = opts.iterations ?? this.config.maxIterations;
+        const budget = this.config.frameBudget;
+        this.running = true;
+        this.iteration = 0;
+        this.calmTicks = 0;
+        this.ensureBuffers();
+        this.onStart?.();
+
+        while (this.iteration < limit) {
+            // A chunk: at least one tick, then as many as fit in the budget
+            const start = now();
+            let energy = 0;
+            let settled = false;
+            for (let i = 1; ; i++) {
+                energy = this.tick();
+                this.iteration++;
+                settled = this.settled(energy);
+                if (settled || this.iteration >= limit) break;
+                const elapsed = now() - start;
+                if (elapsed + elapsed / i > budget) break;
+            }
+            this.onTick?.(this.iteration, energy);
+            opts.onProgress?.(this.iteration, energy);
+            if (settled) break;
+
+            await nextTask();
+            // Stopped (or restarted) meanwhile
+            if (token !== this.runToken) return this.iteration;
+        }
+        this.stop();
+        return this.iteration;
     }
 
     /** Reset the per-run counters, as start() does */
@@ -234,6 +310,7 @@ export class ForceLayout {
     }
 
     stop(): void {
+        this.runToken++;
         // Cancel the pending frame, so a quick stop() + start()
         // can't leave two loops running
         if (this.frameId) {

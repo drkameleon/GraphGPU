@@ -421,3 +421,66 @@ describe('ForceLayout: edge weights', () => {
         expect(nodeDistance(g, 0, 1)).toBeLessThan(0.99);
     });
 });
+
+describe('ForceLayout: stabilize', () => {
+    it('runs the same ticks as step(), without animation frames', async () => {
+        const a = randomGraph(40, 60);
+        const b = randomGraph(40, 60);
+        const ticks = await new ForceLayout(a, { minVelocity: 0 }).stabilize({ iterations: 25 });
+        new ForceLayout(b, { minVelocity: 0 }).step(25);
+        expect(ticks).toBe(25);
+        expect(Array.from(a.positions.subarray(0, 80))).toEqual(Array.from(b.positions.subarray(0, 80)));
+        expect(frames.size).toBe(0);
+    });
+
+    it('stops once settled', async () => {
+        const g = randomGraph(10, 12);
+        const layout = new ForceLayout(g, { minVelocity: 0.05 });
+        const ticks = await layout.stabilize();
+        expect(ticks).toBeGreaterThan(0);
+        expect(ticks).toBeLessThan(1000);
+        expect(layout.isRunning()).toBe(false);
+    });
+
+    it('yields between chunks and reports progress', async () => {
+        const g = randomGraph(20, 20);
+        // No budget: one tick per chunk
+        const layout = new ForceLayout(g, { minVelocity: 0, frameBudget: 0 });
+        const progress: number[] = [];
+        let yielded = 0;
+        const counting = (async () => { while (progress.length < 5) { await new Promise((r) => setTimeout(r, 0)); yielded++; } })();
+        await layout.stabilize({ iterations: 5, onProgress: (i) => progress.push(i) });
+        await counting;
+        expect(progress).toEqual([1, 2, 3, 4, 5]);
+        expect(yielded).toBeGreaterThan(0);
+    });
+
+    it('fires start, ticks and stop', async () => {
+        const g = randomGraph(20, 20);
+        const layout = new ForceLayout(g, { minVelocity: 0, frameBudget: 0 });
+        const events: string[] = [];
+        layout.onStart = () => events.push('start');
+        layout.onTick = () => events.push('tick');
+        layout.onStop = () => events.push('stop');
+        await layout.stabilize({ iterations: 2 });
+        expect(events).toEqual(['start', 'tick', 'tick', 'stop']);
+    });
+
+    it('is cancelled by stop()', async () => {
+        const g = randomGraph(20, 20);
+        const layout = new ForceLayout(g, { minVelocity: 0, frameBudget: 0 });
+        const done = layout.stabilize({ iterations: 1000, onProgress: (i) => { if (i === 3) layout.stop(); } });
+        expect(await done).toBe(3);
+        expect(layout.isRunning()).toBe(false);
+    });
+
+    it('is cancelled by a new run', async () => {
+        const g = randomGraph(20, 20);
+        const layout = new ForceLayout(g, { minVelocity: 0, frameBudget: 0 });
+        const first = layout.stabilize({ iterations: 1000 });
+        const second = layout.stabilize({ iterations: 4 });
+        expect(await first).toBeLessThan(1000);
+        expect(await second).toBe(4);
+        expect(layout.iterations).toBe(4);
+    });
+});

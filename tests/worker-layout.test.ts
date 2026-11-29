@@ -308,6 +308,75 @@ describe('WorkerForceLayout: edge weights', () => {
         pump(worker, 6);
         for (let i = 0; i < 6; i++) refLayout.advance();
         expect(Array.from(g.positions.subarray(0, 100))).toEqual(Array.from(ref.positions.subarray(0, 100)));
+    });
+});
+
+describe('WorkerForceLayout: stabilize', () => {
+    /** Deliver replies until the promise settles */
+    async function drive<T>(worker: FakeWorker, done: Promise<T>): Promise<T> {
+        let result: { value: T } | null = null;
+        done.then((value) => { result = { value }; });
+        for (let i = 0; i < 10000 && !result; i++) {
+            worker.deliver();
+            await new Promise((r) => setTimeout(r, 0));
+        }
+        expect(result).not.toBeNull();
+        return result!.value;
+    }
+
+    it('runs in the worker, frames back to back', async () => {
+        const { g, worker, layout } = setup(50, 80, { minVelocity: 0, frameBudget: Infinity });
+        const ref = randomGraph(50, 80, 7);
+        new ForceLayout(ref, { minVelocity: 0 }).step(30);
+
+        const progress: number[] = [];
+        const ticks = await drive(worker, layout.stabilize({ iterations: 30, onProgress: (i) => progress.push(i) }));
+        expect(ticks).toBe(30);
+        // 3 ticks a frame, the last one stopping right at the limit
+        expect(progress).toEqual([3, 6, 9, 12, 15, 18, 21, 24, 27, 30]);
+        expect(Array.from(g.positions.subarray(0, 100))).toEqual(Array.from(ref.positions.subarray(0, 100)));
+        // No animation frames involved
+        expect(frames.size).toBe(0);
+        expect(layout.isRunning()).toBe(false);
+        layout.destroy();
+    });
+
+    it('stops at the limit mid-frame', async () => {
+        const { worker, layout } = setup(20, 20, { minVelocity: 0, frameBudget: Infinity });
+        expect(await drive(worker, layout.stabilize({ iterations: 7 }))).toBe(7);
+        layout.destroy();
+    });
+
+    it('is cancelled by stop()', async () => {
+        const { worker, layout } = setup(20, 20, { minVelocity: 0 });
+        const done = layout.stabilize({ iterations: 100000, onProgress: (i) => { if (i >= 6) layout.stop(); } });
+        const ticks = await drive(worker, done);
+        expect(ticks).toBeGreaterThanOrEqual(6);
+        expect(ticks).toBeLessThan(100);
+        expect(layout.isRunning()).toBe(false);
+        // Nothing left in flight
+        const sent = worker.sent.length;
+        await drive(worker, new Promise((r) => setTimeout(r, 5)));
+        expect(worker.sent.length).toBe(sent);
+        layout.destroy();
+    });
+
+    it('finishes on the main thread if the worker fails', async () => {
+        const { worker, layout } = setup(20, 20, { minVelocity: 0, frameBudget: Infinity });
+        const done = layout.stabilize({ iterations: 20 });
+        worker.deliver(); // first frame: 3 ticks in the worker
+        await new Promise((r) => setTimeout(r, 0));
+        worker.fail();
+        expect(await done).toBe(20);
+        expect(layout.inWorker).toBe(false);
+        layout.destroy();
+    });
+
+    it('runs on the main thread when workers are unavailable', async () => {
+        const g = randomGraph(20, 20, 7);
+        const layout = new WorkerForceLayout(g, { minVelocity: 0 }, () => null);
+        expect(await layout.stabilize({ iterations: 5 })).toBe(5);
+        expect(layout.inWorker).toBe(false);
         layout.destroy();
     });
 });

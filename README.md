@@ -131,7 +131,7 @@ new GraphGPU({
 
 | Method | Description |
 |--------|-------------|
-| `put(tag, properties?, opts?)` | Add a node with a tag and optional properties (`opts`: `x`, `y`, `size`, `color`, `key`) |
+| `put(tag, properties?, opts?)` | Add a node with a tag and optional properties (`opts`: `x`, `y`, `size`, `color`, `key`, `near`) |
 | `putMany(tag, items)` | Add many nodes at once |
 | `link(source, tag, target, properties?, opts?)` | Add an edge (supports arrays for batch linking; `opts`: `key`, `weight`); throws if an endpoint doesn't exist |
 | `unput(nodeId)` | Remove a node and its connected edges |
@@ -149,6 +149,8 @@ new GraphGPU({
 
 Nodes and edges can be given an external key (e.g. their database id): `put('Person', { name: 'Alice' }, { key: 'n:42' })`, `link('n:42', 'KNOWS', 'n:77', {}, { key: 'r:9' })`. Keys are unique strings, usable anywhere an id is (`what('n:42')`, `unput('n:42')`, `selectNodes(['n:42'])`...), and reported as `key` in nodes, edges and events.
 
+New nodes start next to their neighbors: once a layout has run, a node added without `x`/`y` moves next to the first node it's linked to (between them, for several), instead of somewhere random, so expanding a node doesn't send its neighbors flying across the graph. `put(tag, props, { near: id })` places it right away. Before any layout, nodes keep their seeded spots, so a first load is laid out as a whole.
+
 Node and edge ids are never reused: once a node is removed, its id stops working (calls with it are ignored, `link()` throws), even after a new node takes its place in the buffers. `getGraph()` works with buffer slots instead: convert with `graph.nodeSlot(id)` / `graph.nodeHandle(slot)`.
 
 #### Layout
@@ -157,6 +159,7 @@ Node and edge ids are never reused: once a node is removed, its id stops working
 |--------|-------------|
 | `startLayout(opts?)` | Start CPU force-directed layout (in a Web Worker for 2000+ nodes, or as `useWorker` says) |
 | `stopLayout()` | Stop the running layout |
+| `stabilize(opts?)` | Run the CPU layout until settled (or `iterations` ticks), as fast as it goes, yielding to the page in between (`onProgress(iteration, energy)`); resolves with the ticks run. E.g. `await g.stabilize(); g.fitView()` |
 | `stepLayout(n?)` | Run N layout steps synchronously, on the main thread (blocks until done) |
 | `startGPULayout(opts?)` | Start GPU compute layout (falls back to CPU if unavailable); stops by itself once settled |
 | `stopGPULayout()` | Stop and destroy GPU layout resources |
