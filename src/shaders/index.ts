@@ -23,8 +23,8 @@ struct FrameUniforms {
   time: f32,
   nodeScale: f32,
   dim: f32,          // 1: something is highlighted, dim the rest
-  _pad0: f32,
-  _pad1: f32,
+  minNodePx: f32,    // on-screen radius limits, device px (0: none)
+  maxNodePx: f32,
   _pad2: f32,
 };
 
@@ -62,6 +62,16 @@ fn getCameraZoom() -> f32 {
   return length(vec2f(frame.camera.col0.x, frame.camera.col0.y));
 }
 
+/** A node's radius in world units: size-scaled, kept within the on-screen limits */
+fn nodeRadius(size: f32) -> f32 {
+  if (size <= 0.0) { return 0.0; }
+  let pxPerWorld = frame.camera.col1.y * frame.viewport.y * 0.5;
+  var px = size * frame.nodeScale * 0.01 * pxPerWorld;
+  px = max(px, frame.minNodePx);
+  if (frame.maxNodePx > 0.0) { px = min(px, frame.maxNodePx); }
+  return px / pxPerWorld;
+}
+
 @vertex
 fn vs_node(
   @builtin(vertex_index) vi: u32,
@@ -85,7 +95,7 @@ fn vs_node(
   let cameraZoom = getCameraZoom();
 
   // World-space sizing
-  let worldSize = size * frame.nodeScale * 0.01;
+  let worldSize = nodeRadius(size);
 
   // Halo expansion when selected or hovered (thin outline)
   let haloExpand = select(0.0, 0.15, selected || hovered);
@@ -115,7 +125,8 @@ fn fs_node(in: VSOut) -> @location(0) vec4f {
   if (dist > 1.0) { discard; }
 
   let aa = fwidth(dist);
-  let edge = smoothstep(1.0, 1.0 - aa * 2.0, dist);
+  // A 2px ramp, but no more than half the radius: tiny nodes stay solid dots
+  let edge = smoothstep(1.0, 1.0 - min(aa * 2.0, 0.5), dist);
 
   // Flat fill - no glow, no 3D shading
   let baseColor = in.color.rgb;
@@ -180,6 +191,10 @@ struct FrameUniforms {
   arrows: f32,      // 1 = arrowheads at the target end
   dim: f32,         // 1: something is highlighted, dim the rest
   _pad3: f32,
+  minNodePx: f32,   // node on-screen radius limits, device px (0: none)
+  maxNodePx: f32,
+  _pad4: f32,
+  _pad5: f32,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -222,6 +237,16 @@ fn applyCamera(pos: vec2f) -> vec2f {
     pos.x * cam.col0.x + pos.y * cam.col1.x + cam.col2.x,
     pos.x * cam.col0.y + pos.y * cam.col1.y + cam.col2.y,
   );
+}
+
+/** A node's radius in world units: size-scaled, kept within the on-screen limits */
+fn nodeRadius(size: f32) -> f32 {
+  if (size <= 0.0) { return 0.0; }
+  let pxPerWorld = frame.camera.col1.y * frame.viewport.y * 0.5;
+  var px = size * frame.nodeScale * 0.01 * pxPerWorld;
+  px = max(px, frame.minNodePx);
+  if (frame.maxNodePx > 0.0) { px = min(px, frame.maxNodePx); }
+  return px / pxPerWorld;
 }
 
 /** A direction through the camera (no translation) */
@@ -359,7 +384,7 @@ fn vs_edge(
   }
   let fwd = (st - ss) / len;
   // Node radius: world size × zoom (square units are clip y units)
-  let targetR = sizes[ends.y] * frame.nodeScale * 0.01 * frame.camera.col1.y;
+  let targetR = nodeRadius(sizes[ends.y]) * frame.camera.col1.y;
   let arrowLen = arrowLengthPx(halfWidthPx(edgeSelected(packedColor))) / (frame.viewport.y * 0.5);
   let tip = st - fwd * targetR;
   let base = tip - fwd * arrowLen;
@@ -395,7 +420,7 @@ fn vs_curve(
     let baseWidth = frame.nodeScale * 0.01;
     let arrowLen = arrowLengthPx(halfWidthPx(edgeSelected(packedColor))) / (frame.viewport.y * 0.5) / zoom;
     // Bezier curves end at the target's center; loops on its circle already
-    let targetR = select(sizes[tgt] * baseWidth, 0.0, src == tgt);
+    let targetR = select(nodeRadius(sizes[tgt]), 0.0, src == tgt);
     tTip = clamp(1.0 - targetR / speed, 0.0, 1.0);
     tBase = clamp(tTip - arrowLen / speed, 0.0, 1.0);
     tLine = tBase + (tTip - tBase) * 0.2;
@@ -420,7 +445,7 @@ fn vs_curve(
 fn curveAt(src: u32, tgt: u32, lane: u32, t: f32) -> CurvePoint {
   if (src == tgt) {
     let baseWidth = frame.nodeScale * 0.01;
-    return loopAt(positions[src], sizes[src] * baseWidth, baseWidth, lane, t);
+    return loopAt(positions[src], nodeRadius(sizes[src]), baseWidth, lane, t);
   }
   return bezierAt(positions[src], positions[tgt], src, tgt, lane, t);
 }

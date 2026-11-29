@@ -113,8 +113,21 @@ export interface GraphGPUOptions {
     /** Pre-allocate for this many edges (auto-grows) */
     maxEdges?: number;
 
-    /** Default node radius in pixels */
+    /**
+     * Node size scale: a node of size `s` is drawn with a radius of
+     * `s × nodeSize × 0.01` world units (so it grows and shrinks with
+     * the zoom, within minNodeSize / maxNodeSize). Default: 6
+     */
     nodeSize?: number;
+
+    /**
+     * Smallest on-screen node radius, CSS px: zoomed far out, nodes
+     * stay visible dots instead of flickering away. 0: none. Default: 1.5
+     */
+    minNodeSize?: number;
+
+    /** Largest on-screen node radius, CSS px (0: none, the default) */
+    maxNodeSize?: number;
 
     /**
      * Seed for the initial positions of nodes added without x/y, so

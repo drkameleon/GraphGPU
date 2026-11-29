@@ -105,9 +105,10 @@ export class NodeGrid {
 
     /**
      * The node whose hit circle contains (x, y), closest center first
-     * (lowest id on ties), or null.
+     * (lowest id on ties), or null. Hit radii are kept within
+     * [minRadius, maxRadius] (world units), like drawn sizes are.
      */
-    query(x: number, y: number): NodeId | null {
+    query(x: number, y: number, minRadius: number = 0, maxRadius: number = Infinity): NodeId | null {
         const graph = this.graph;
         if (!graph || this.cols === 0) return null;
 
@@ -115,19 +116,25 @@ export class NodeGrid {
         const sizes = graph.sizes;
         const cx = Math.floor((x - this.minX) / this.cell);
         const cy = Math.floor((y - this.minY) / this.cell);
+        // Cells are at least a diameter wide; a bigger minimum radius reaches further
+        const reach = minRadius > this.cell ? Math.ceil(minRadius / this.cell) : 1;
+        const limited = minRadius > 0 || maxRadius !== Infinity;
+        const radiusScale = this.radiusScale;
 
         let best: NodeId | null = null;
         let bestDist = Infinity;
 
-        for (let gy = Math.max(0, cy - 1); gy <= Math.min(this.rows - 1, cy + 1); gy++) {
-            for (let gx = Math.max(0, cx - 1); gx <= Math.min(this.cols - 1, cx + 1); gx++) {
+        for (let gy = Math.max(0, cy - reach); gy <= Math.min(this.rows - 1, cy + reach); gy++) {
+            for (let gx = Math.max(0, cx - reach); gx <= Math.min(this.cols - 1, cx + reach); gx++) {
                 const c = gy * this.cols + gx;
                 for (let k = this.cellStart[c], end = this.cellStart[c + 1]; k < end; k++) {
                     const id = this.items[k];
                     const dx = x - pos[id * 2];
                     const dy = y - pos[id * 2 + 1];
                     const dist = Math.sqrt(dx * dx + dy * dy);
-                    if (dist >= sizes[id] * this.radiusScale) continue;
+                    let r = sizes[id] * radiusScale;
+                    if (limited) r = r < minRadius ? minRadius : r > maxRadius ? maxRadius : r;
+                    if (dist >= r) continue;
                     if (dist < bestDist || (dist === bestDist && best !== null && id < best)) {
                         bestDist = dist;
                         best = id;

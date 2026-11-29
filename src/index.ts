@@ -147,6 +147,7 @@ export class GraphGPU {
             options.nodeSize,
         );
         if (options.edgeWidth) this.controls.setEdgeWidth(options.edgeWidth);
+        this.controls.setNodeSizeLimits(...this.renderer.getNodeSizeLimits(), () => this.renderer.getPixelRatio());
 
         // Dragged nodes are held in place by whichever layout runs
         this.controls.setDragPins(this.dragPins);
@@ -1275,6 +1276,15 @@ export class GraphGPU {
             this.layout?.setRadiusScale(this.radiusScale());
             this.gpuLayout?.setRadiusScale(this.radiusScale());
         }
+    }
+
+    /**
+     * Keep nodes within these on-screen radii, CSS px (0: no limit),
+     * whatever the zoom: e.g. `setNodeSizeLimits(2, 40)`
+     */
+    setNodeSizeLimits(min: number, max: number = 0): void {
+        this.renderer.setNodeSizeLimits(min, max);
+        this.controls.setNodeSizeLimits(min, max);
     }
 
     /** Node radius in world units per unit of node size, as drawn */

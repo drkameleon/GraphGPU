@@ -25,7 +25,7 @@ interface Program {
     uniforms: Record<string, WebGLUniformLocation | null>;
 }
 
-const NODE_UNIFORMS = ['u_col0', 'u_col1', 'u_col2', 'u_viewport', 'u_nodeScale', 'u_dim', 'u_positions', 'u_sizes'];
+const NODE_UNIFORMS = ['u_col0', 'u_col1', 'u_col2', 'u_viewport', 'u_nodeScale', 'u_dim', 'u_minNodePx', 'u_maxNodePx', 'u_positions', 'u_sizes'];
 const EDGE_UNIFORMS = [...NODE_UNIFORMS, 'u_edgeOpacity', 'u_edgeWidth', 'u_arrows'];
 
 export class GLRenderer extends BaseRenderer {
@@ -341,6 +341,8 @@ export class GLRenderer extends BaseRenderer {
         gl.uniform2f(u.u_viewport, uniforms[12], uniforms[13]);
         gl.uniform1f(u.u_nodeScale, this.nodeScale);
         gl.uniform1f(u.u_dim, this.nodeUniforms[16]);
+        gl.uniform1f(u.u_minNodePx, this.nodeUniforms[17]);
+        gl.uniform1f(u.u_maxNodePx, this.nodeUniforms[18]);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.positionsTexture);
         gl.uniform1i(u.u_positions, 0);
