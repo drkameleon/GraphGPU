@@ -1,0 +1,205 @@
+// ============================================================
+// graphGPU - browser tests: rendering, interaction, layout
+// ============================================================
+
+import { test, expect, type Page } from '@playwright/test';
+
+/** Open the fixture and wait for the first frame */
+async function open(page: Page): Promise<void> {
+    if (process.env.E2E_DEBUG) page.on('console', m => console.log(`[browser] ${m.type()}: ${m.text()}`));
+    await page.goto('/');
+    if (process.env.E2E_DEBUG) {
+        console.log(await page.evaluate(async () => {
+            const a = await navigator.gpu?.requestAdapter();
+            const d = (window.g as unknown as { renderer: { device?: GPUDevice } }).renderer.device;
+            d?.addEventListener('uncapturederror', (e) => console.error('GPU error', (e as GPUUncapturedErrorEvent).error.message));
+            return `adapter ${JSON.stringify(a?.info)} format ${navigator.gpu?.getPreferredCanvasFormat()}`;
+        }));
+    }
+    const ok = await page.evaluate(() => window.ready);
+    if (!ok) {
+        const why = await page.evaluate(async () => {
+            if (!navigator.gpu) return 'no navigator.gpu';
+            try {
+                const adapter = await navigator.gpu.requestAdapter();
+                return adapter ? `adapter: ${JSON.stringify(adapter.info)}` : 'no adapter';
+            } catch (e) { return String(e); }
+        });
+        expect(ok, `WebGPU initializes (${why})`).toBe(true);
+    }
+    await frames(page, 3);
+}
+
+/** Wait for a few animation frames */
+async function frames(page: Page, n: number): Promise<void> {
+    await page.evaluate((n) => new Promise<void>((resolve) => {
+        const tick = (left: number) => left === 0 ? resolve() : requestAnimationFrame(() => tick(left - 1));
+        tick(n);
+    }), n);
+}
+
+/**
+ * Color of the WebGPU canvas at a page position: the canvas copied
+ * onto a 2D canvas in the page (screenshots don't always include
+ * WebGPU canvases on software adapters). Labels aren't included.
+ */
+async function pixel(page: Page, x: number, y: number): Promise<[number, number, number]> {
+    return page.evaluate(([x, y]) => new Promise<[number, number, number]>((resolve) => {
+        // Right after the renderer's frame, while its texture is current
+        requestAnimationFrame(() => {
+            window.g.requestRender();
+            requestAnimationFrame(() => {
+                const c = document.getElementById('c') as HTMLCanvasElement;
+                const r = c.getBoundingClientRect();
+                const copy = new OffscreenCanvas(c.width, c.height);
+                const ctx = copy.getContext('2d')!;
+                ctx.drawImage(c, 0, 0);
+                const px = Math.round((x - r.left) * c.width / r.width);
+                const py = Math.round((y - r.top) * c.height / r.height);
+                const d = ctx.getImageData(px, py, 1, 1).data;
+                resolve([d[0], d[1], d[2]]);
+            });
+        });
+    }), [x, y] as const);
+}
+
+/** Below the node's center, clear of its label */
+const LABEL_CLEAR = 25;
+
+const nodeAt = (page: Page, id: number) => page.evaluate((id) => window.toScreen(id), id);
+
+test.describe('rendering', () => {
+    test('draws nodes in their colors on the right spots', async ({ page }) => {
+        await open(page);
+        const [rx, ry] = await nodeAt(page, 0);
+        const [gx, gy] = await nodeAt(page, 1);
+        const red = await pixel(page, rx, ry + LABEL_CLEAR);
+        const green = await pixel(page, gx, gy + LABEL_CLEAR);
+        expect(red[0]).toBeGreaterThan(180);
+        expect(red[1]).toBeLessThan(80);
+        expect(green[1]).toBeGreaterThan(180);
+        expect(green[0]).toBeLessThan(80);
+        // Empty space stays background
+        expect(await pixel(page, 5, 595)).toEqual([0, 0, 0]);
+    });
+
+    test('sizes the canvas to its element, and follows resizes', async ({ page }) => {
+        await open(page);
+        const size = () => page.evaluate(() => {
+            const c = document.getElementById('c') as HTMLCanvasElement;
+            const labels = c.parentElement!.querySelectorAll('canvas');
+            return { w: c.width, h: c.height, overlays: labels.length };
+        });
+        expect(await size()).toMatchObject({ w: 800, h: 600 });
+
+        await page.evaluate(() => { document.getElementById('wrap')!.style.width = '500px'; });
+        await frames(page, 5);
+        expect(await size()).toMatchObject({ w: 500, h: 600 });
+    });
+
+    test('draws labels on an overlay aligned with the canvas', async ({ page }) => {
+        await open(page);
+        const layout = await page.evaluate(() => {
+            const c = document.getElementById('c')!;
+            const overlay = [...document.querySelectorAll('canvas')].find(x => x !== c)!;
+            const a = c.getBoundingClientRect(), b = overlay.getBoundingClientRect();
+            return { a: [a.left, a.top, a.width, a.height], b: [b.left, b.top, b.width, b.height] };
+        });
+        expect(layout.b).toEqual(layout.a);
+    });
+});
+
+test.describe('interaction', () => {
+    test('clicking a node selects it', async ({ page }) => {
+        await open(page);
+        const [x, y] = await nodeAt(page, 1);
+        await page.mouse.click(x, y);
+        const events = await page.evaluate(() => window.events);
+        expect(events).toContainEqual({ type: 'node:click', id: 1 });
+        expect(events).toContainEqual({ type: 'node:select', id: 1 });
+        expect(await page.evaluate(() => window.g.getSelectedNodes())).toEqual([1]);
+
+        // Clicking empty space deselects
+        await page.mouse.click(20, 580);
+        expect(await page.evaluate(() => window.g.getSelectedNodes())).toEqual([]);
+    });
+
+    test('dragging a node moves it, and the pixels follow', async ({ page }) => {
+        await open(page);
+        const [x, y] = await nodeAt(page, 0);
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x, y + 60, { steps: 6 });
+        await page.mouse.up();
+        await frames(page, 3);
+
+        const [nx, ny] = await nodeAt(page, 0);
+        expect(nx).toBeCloseTo(x, 0);
+        expect(ny).toBeCloseTo(y + 60, 0);
+        expect((await pixel(page, nx, ny + LABEL_CLEAR))[0]).toBeGreaterThan(180);
+        expect(await pixel(page, x, y)).toEqual([0, 0, 0]);
+        expect(await page.evaluate(() => window.events.map(e => e.type))).toContain('node:dragend');
+    });
+
+    test('wheel zooms and dragging the background pans', async ({ page }) => {
+        await open(page);
+        const view = () => page.evaluate(() => window.g.getView());
+        const before = await view();
+
+        await page.mouse.move(400, 300);
+        await page.mouse.wheel(0, -300);
+        await frames(page, 2);
+        expect((await view()).zoom).toBeGreaterThan(before.zoom);
+
+        const zoomed = await view();
+        await page.mouse.move(100, 550);
+        await page.mouse.down();
+        await page.mouse.move(200, 550, { steps: 5 });
+        await page.mouse.up();
+        expect((await view()).x).toBeLessThan(zoomed.x);
+    });
+});
+
+test.describe('layout', () => {
+    test('runs the CPU layout in a Web Worker', async ({ page }) => {
+        await open(page);
+        const moved = await page.evaluate(async () => {
+            const g = window.g;
+            for (let i = 0; i < 200; i++) g.put('n', {}, { x: Math.random(), y: Math.random() });
+            for (let i = 3; i < 200; i++) g.link(i, 'e', i - 1);
+            const before = g.positions.slice(0, 400);
+            const stopped = new Promise<void>(r => g.on('layout:stop', () => r()));
+            g.startLayout({ useWorker: true, maxIterations: 60 } as Parameters<typeof g.startLayout>[0]);
+            await stopped;
+            let n = 0;
+            for (let i = 0; i < 400; i++) if (g.positions[i] !== before[i]) n++;
+            const layout = (g as unknown as { layout: { fallback?: boolean } }).layout;
+            return { n, inWorker: layout.fallback === false };
+        });
+        expect(moved.inWorker, 'ran in the worker, not the main-thread fallback').toBe(true);
+        expect(moved.n).toBeGreaterThan(300);
+    });
+
+    test('runs the GPU layout and hands positions back', async ({ page }) => {
+        await open(page);
+        const result = await page.evaluate(async () => {
+            const g = window.g;
+            for (let i = 0; i < 500; i++) g.put('n', {}, { x: Math.random(), y: Math.random() });
+            for (let i = 3; i < 500; i++) g.link(i, 'e', i - 1);
+            g.pinNode(0);
+            const pinned = [g.positions[0], g.positions[1]];
+            const before = g.positions.slice(0, 1000);
+            const stopped = new Promise<void>(r => g.on('layout:stop', () => r()));
+            await g.startGPULayout({ maxIterations: 100 });
+            await stopped;
+            await new Promise(r => setTimeout(r, 200)); // final readback
+            let n = 0;
+            for (let i = 0; i < 1000; i++) if (g.positions[i] !== before[i]) n++;
+            const finite = g.positions.subarray(0, 1000).every(Number.isFinite);
+            return { n, finite, pinnedStill: g.positions[0] === pinned[0] && g.positions[1] === pinned[1] };
+        });
+        expect(result.finite).toBe(true);
+        expect(result.n).toBeGreaterThan(800);
+        expect(result.pinnedStill).toBe(true);
+    });
+});
