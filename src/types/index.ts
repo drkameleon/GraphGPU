@@ -252,6 +252,15 @@ export interface GraphGPUOptions {
      */
     culling?: boolean | 'auto';
 
+    /**
+     * WebGPU: draw the edges as density instead of one by one: they add
+     * up per pixel (in any order) and are tone-mapped, so a zoomed-out
+     * hairball keeps its structure instead of filling in. One edge looks
+     * as usual; n overlapping ones like 1 + 1.5 ln n of them. true, false
+     * (default), or 'auto' (from 100 000 edges). Elsewhere: ignored.
+     */
+    edgeDensity?: boolean | 'auto';
+
     /** Track the canvas size automatically (ResizeObserver). Default: true */
     autoResize?: boolean;
 }

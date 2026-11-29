@@ -645,16 +645,77 @@ fn fs_edge_pick(in: VSOut) -> @location(0) u32 {
   return in.pickId;
 }
 
-@fragment
-fn fs_edge(in: VSOut) -> @location(0) vec4f {
-  // Coverage of this pixel by the line, with a 1px ramp at its border.
-  // Measured in pixels, so thin lines keep the same brightness wherever
-  // they fall relative to the pixel grid (no shimmering while moving).
+/**
+ * Coverage of this pixel by the line, with a 1px ramp at its border.
+ * Measured in pixels, so thin lines keep the same brightness wherever
+ * they fall relative to the pixel grid (no shimmering while moving).
+ */
+fn edgeCoverage(in: VSOut) -> f32 {
   var coverage = clamp(in.halfWidth + 0.5 - abs(in.vEdge), 0.0, 1.0);
   if (in.dash != 0u) {
     coverage = coverage * dashCoverage(in.dash, in.along, in.halfWidth);
   }
-  return vec4f(in.color, in.alpha * coverage);
+  return coverage;
+}
+
+@fragment
+fn fs_edge(in: VSOut) -> @location(0) vec4f {
+  return vec4f(in.color, in.alpha * edgeCoverage(in));
+}
+
+struct DensityOut {
+  @location(0) sum: vec4f,   // added up: color × alpha, alpha
+  @location(1) peak: f32,    // kept: the strongest alpha
+};
+
+/** Edge density: every edge adds up, in any order (see DENSITY_SHADER) */
+@fragment
+fn fs_edge_density(in: VSOut) -> DensityOut {
+  let a = in.alpha * edgeCoverage(in);
+  var out: DensityOut;
+  out.sum = vec4f(in.color * a, a);
+  out.peak = a;
+  return out;
+}
+`;
+
+/**
+ * Edge density, drawn in place of the edges: what fs_edge_density
+ * added up per pixel, tone-mapped. n overlapping edges of opacity o
+ * show as 1 - (1 - o)^(1 + 1.5 ln n) instead of 1 - (1 - o)^n, so dense
+ * areas keep their structure instead of filling in; one edge looks as
+ * drawn, and no edge shows fainter than its own (selected ones stay
+ * solid). The color is the edges' own, mixed by weight.
+ */
+export const DENSITY_SHADER = /* wgsl */ `
+struct Frame {
+  col0: vec4f,
+  col1: vec4f,
+  col2: vec4f,
+  view: vec4f,   // viewport (2), edgeOpacity, nodeScale
+};
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var sums: texture_2d<f32>;
+@group(0) @binding(2) var peaks: texture_2d<f32>;
+
+/** One triangle over the whole screen */
+@vertex
+fn vs_density(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+  let p = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));
+  return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_density(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let pixel = vec2i(position.xy);
+  let sum = textureLoad(sums, pixel, 0);
+  if (sum.a <= 0.0) { discard; }
+  let o = clamp(frame.view.z, 0.01, 0.99);
+  let n = sum.a / o;   // how many edges of the usual opacity
+  let e = select(n, 1.0 + 1.5 * log(n), n > 1.0);
+  let alpha = max(1.0 - pow(1.0 - o, e), textureLoad(peaks, pixel, 0).r);
+  return vec4f(sum.rgb / sum.a, min(alpha, 1.0));
 }
 `;
 
