@@ -684,7 +684,7 @@ struct ForceParams {
   cellSize: f32,               // grid repulsion: cell size (world units)
   baseMass: f32,               // degreeMass: 1 + median degree (0 = all masses 1)
   radiusScale: f32,            // overlap: node radius = size × this (0 = off)
-  _pad3: f32,
+  treeLeaf: u32,               // Barnes-Hut: where the leaf level starts in the tree (0: grid)
 };
 `;
 
@@ -1001,7 +1001,7 @@ fn cs_grid_mass(@builtin(global_invocation_id) gid: vec3u) {
     sum += positions[j] * mj;
     m += mj;
   }
-  cellMass[c] = vec4f(select(vec2f(0.0, 0.0), sum / m, m > 0.0), m, 0.0);
+  cellMass[params.treeLeaf + c] = vec4f(select(vec2f(0.0, 0.0), sum / m, m > 0.0), m, 0.0);
   atomicStore(&cellCount[c], 0u);
 }
 `;
@@ -1069,6 +1069,144 @@ fn cs_grid_forces(@builtin(global_invocation_id) gid: vec3u) {
         let delta = pos_i - cm.xy;
         let dist = max(length(delta), 0.0001);
         force -= (delta / dist) * (G * cm.z / (dist * dist));
+      }
+    }
+  }
+
+  forces[i] = force + contact / massOf(i) + springsAndGravity(i, pos_i);
+}
+`;
+
+// ============================================================
+// Barnes-Hut repulsion: a complete quadtree over the grid
+// ============================================================
+// The grid (2^L cells per side) is the tree's leaf level; each level
+// above sums 4 cells into 1 (mass, center of mass), level by level.
+// Per node, level by level from the top: the cells that are children
+// of its parent's near cells, but not near cells themselves, count as
+// one mass each (well separated: at least TREE_NEAR cells away, so
+// cell size / distance ≤ 1 / TREE_NEAR); at the leaf level, the near
+// cells' nodes count one by one. Every node is counted exactly once,
+// with O(log n) cells per node. Levels are stored top-down, row by
+// row: level l (2^l per side) starts at (4^l - 1) / 3.
+
+const TREE_NEAR = 2; // cells: well-separated beyond this, at every level
+
+const TREE_OFFSET = /* wgsl */ `
+fn levelStart(l: u32) -> u32 {
+  return ((1u << (2u * l)) - 1u) / 3u;
+}
+`;
+
+/** Sum a level's cells (4 by 4) into the level above */
+export const TREE_REDUCE_SHADER = /* wgsl */ `
+struct TreeLevel {
+  level: u32,   // the level being filled (from level + 1)
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+};
+@group(0) @binding(0) var<uniform> level: TreeLevel;
+@group(0) @binding(1) var<storage, read_write> tree: array<vec4f>;
+${TREE_OFFSET}
+
+@compute @workgroup_size(64)
+fn cs_tree_reduce(@builtin(global_invocation_id) gid: vec3u) {
+  let l = level.level;
+  let dim = 1u << l;
+  let p = gid.x;
+  if (p >= dim * dim) { return; }
+  let x = p % dim;
+  let y = p / dim;
+  let child = levelStart(l + 1u);
+  let cdim = dim * 2u;
+  var sum = vec2f(0.0, 0.0);
+  var m = 0.0;
+  for (var k = 0u; k < 4u; k++) {
+    let c = tree[child + (y * 2u + (k >> 1u)) * cdim + x * 2u + (k & 1u)];
+    sum += c.xy * c.z;
+    m += c.z;
+  }
+  tree[levelStart(l) + p] = vec4f(select(vec2f(0.0, 0.0), sum / m, m > 0.0), m, 0.0);
+}
+`;
+
+/** Forces: Barnes-Hut repulsion over the tree, + springs & gravity */
+export const TREE_FORCES_SHADER = /* wgsl */ `
+${FORCE_PARAMS}
+${CELL_OF}
+${PAIR_DIRECTION}
+${OVERLAP}
+@group(0) @binding(0) var<uniform> params: ForceParams;
+@group(0) @binding(1) var<storage, read> positions: array<vec2f>;
+@group(0) @binding(2) var<storage, read> sizes: array<f32>;
+@group(0) @binding(3) var<storage, read> neighbors: array<vec2u>;
+@group(0) @binding(4) var<storage, read> offsets: array<u32>;
+@group(0) @binding(5) var<storage, read_write> forces: array<vec2f>;
+@group(0) @binding(6) var<storage, read> cellStart: array<u32>;
+@group(0) @binding(7) var<storage, read> sorted: array<u32>;
+@group(0) @binding(8) var<storage, read> tree: array<vec4f>;
+${SPRINGS_AND_GRAVITY}
+${TREE_OFFSET}
+
+const NEAR: i32 = ${TREE_NEAR};
+
+@compute @workgroup_size(64)
+fn cs_tree_forces(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.nodeCount) { return; }
+  if (sizes[i] <= 0.0) {
+    forces[i] = vec2f(0.0, 0.0);
+    return;
+  }
+
+  let pos_i = positions[i];
+  let leaf = cellCoords(pos_i);
+  let L = countTrailingZeros(params.gridDim);
+  let G = params.gravitationalConstant;
+  var force = vec2f(0.0, 0.0);
+  var contact = vec2f(0.0, 0.0);
+  let ri = sizes[i] * params.radiusScale;
+
+  // Far: per level, the well-separated children of the parent's near cells
+  for (var l = 1u; l <= L; l++) {
+    let dim = i32(1u << l);
+    let own = leaf >> vec2u(L - l);
+    let parent = own >> vec2u(1u);
+    let lo = max(parent * 2 - 2 * NEAR, vec2i(0, 0));
+    let hi = min(parent * 2 + 2 * NEAR + 1, vec2i(dim - 1, dim - 1));
+    let base = levelStart(l);
+    for (var cy = lo.y; cy <= hi.y; cy++) {
+      for (var cx = lo.x; cx <= hi.x; cx++) {
+        if (abs(cx - own.x) <= NEAR && abs(cy - own.y) <= NEAR) { continue; }
+        let cm = tree[base + u32(cy * dim + cx)];
+        if (cm.z == 0.0) { continue; }
+        let delta = pos_i - cm.xy;
+        let dist = max(length(delta), 0.0001);
+        force -= (delta / dist) * (G * cm.z / (dist * dist));
+      }
+    }
+  }
+
+  // Near: the leaves around, node by node
+  let g = i32(params.gridDim);
+  let lo = max(leaf - NEAR, vec2i(0, 0));
+  let hi = min(leaf + NEAR, vec2i(g - 1, g - 1));
+  for (var cy = lo.y; cy <= hi.y; cy++) {
+    for (var cx = lo.x; cx <= hi.x; cx++) {
+      let c = u32(cy * g + cx);
+      let end = cellStart[c + 1u];
+      for (var k = cellStart[c]; k < end; k++) {
+        let j = sorted[k];
+        if (j == i) { continue; }
+        var delta = pos_i - positions[j];
+        var dist = length(delta);
+        if (dist < 0.0001) {
+          dist = 0.01;
+          delta = pairDirection(i, j) * dist;
+        }
+        force -= (delta / dist) * (G * massOf(j) / (dist * dist));
+        if (ri > 0.0) { contact += overlapPush(delta, dist, ri, sizes[j] * params.radiusScale); }
       }
     }
   }
