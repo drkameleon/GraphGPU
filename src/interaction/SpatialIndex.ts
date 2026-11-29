@@ -103,6 +103,15 @@ export class NodeGrid {
         }
     }
 
+    /** How much of the indexed area a rectangle (world units) covers, 0-1 */
+    coverage(minX: number, minY: number, maxX: number, maxY: number): number {
+        if (this.cols === 0) return 0;
+        const x1 = this.minX + this.cols * this.cell, y1 = this.minY + this.rows * this.cell;
+        const w = Math.max(0, Math.min(maxX, x1) - Math.max(minX, this.minX));
+        const h = Math.max(0, Math.min(maxY, y1) - Math.max(minY, this.minY));
+        return (w * h) / ((x1 - this.minX) * (y1 - this.minY));
+    }
+
     /**
      * Ids of the nodes whose centers are in a rectangle (world units),
      * in ascending order, into `out` (returns how many)
