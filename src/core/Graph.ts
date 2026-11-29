@@ -22,6 +22,9 @@ const GROWTH_FACTOR = 2;
 const DEFAULT_MAX_NODES = 4096;
 const DEFAULT_MAX_EDGES = 8192;
 
+/** Edge edits tracked one by one, beyond which the renderer re-uploads all edges */
+const MAX_EDGE_EDITS = 4096;
+
 /** Seed for initial positions, when none is given */
 const DEFAULT_SEED = 1;
 
@@ -164,6 +167,14 @@ export class Graph {
 
     /** Bumped when an edge's weight changes (layouts re-read them) */
     edgeWeightVersion: number = 0;
+
+    /**
+     * Edge slots changed (added, removed, recolored) since the renderer
+     * last took them, so it uploads just those. `edgeEditsAll`: too
+     * many to track, or a bulk change: re-upload everything.
+     */
+    private edgeEdits = new Set<EdgeId>();
+    private edgeEditsAll: boolean = true;
 
     /**
      * Position edits made while positions live on the GPU (GPU layout
@@ -587,6 +598,7 @@ export class Graph {
         this.edgeCount = Math.max(this.edgeCount, id + 1);
         this.liveEdges++;
         this.structureVersion++;
+        this.markEdge(id);
 
         this.edgeIndices[id * 2] = input.source;
         this.edgeIndices[id * 2 + 1] = input.target;
@@ -636,6 +648,7 @@ export class Graph {
         if (!this.edgeCustomColor[id]) {
             this.writeEdgeTagColor(id);
             this.edgeColorVersion++;
+            this.markEdge(id);
             this.dirtyEdges = true;
         }
         this.dirtyLabels = true;
@@ -654,6 +667,7 @@ export class Graph {
             this.edgeCustomColor[id] = 0;
         }
         this.edgeColorVersion++;
+        this.markEdge(id);
         this.dirtyEdges = true;
     }
 
@@ -721,6 +735,7 @@ export class Graph {
         this.freeEdges.push(id);
         this.liveEdges--;
         this.structureVersion++;
+        this.markEdge(id);
 
         // Shrink edgeCount if we deleted from the tail
         while (this.edgeCount > 0 && this.edgeTags[this.edgeCount - 1] === undefined) {
@@ -869,9 +884,42 @@ export class Graph {
         }
     }
 
+    // --- Edge edits (for incremental GPU uploads) ---
+
+    /** An edge slot changed: the renderer re-uploads it */
+    private markEdge(id: EdgeId): void {
+        if (this.edgeEditsAll) return;
+        this.edgeEdits.add(id);
+        // Past this, a full upload is cheaper than tracking (and patching)
+        if (this.edgeEdits.size > MAX_EDGE_EDITS) this.invalidateEdges();
+    }
+
+    /** Everything about edges changed: the renderer re-uploads them all */
+    invalidateEdges(): void {
+        this.edgeEditsAll = true;
+        this.edgeEdits.clear();
+    }
+
+    /**
+     * Take the edge slots changed since the last call (null: all of
+     * them), and start tracking afresh. For the renderer.
+     */
+    takeEdgeEdits(): EdgeId[] | null {
+        const edits = this.edgeEditsAll ? null : [...this.edgeEdits];
+        this.edgeEditsAll = false;
+        this.edgeEdits.clear();
+        return edits;
+    }
+
+    /** Any edge changes waiting for the renderer */
+    get hasEdgeEdits(): boolean {
+        return this.edgeEditsAll || this.edgeEdits.size > 0;
+    }
+
     /** Clear entire graph */
     clear(): void {
         this.notifyRemoval('clear', -1);
+        this.invalidateEdges();
         // Retire the ids of everything that's still there
         for (let id = 0; id < this.nodeCount; id++) {
             if (this.nodeTags[id] !== undefined) this.nodeGen[id] = (this.nodeGen[id] + 1) % GEN_SPAN;
@@ -930,6 +978,7 @@ export class Graph {
             this.edgeColors[id * 3 + 2] = bg[2];
         }
         this.edgeColorVersion++;
+        this.invalidateEdges();
         this.dirtyNodes = true;
         this.dirtyNodeAttributes = true;
         this.dirtyEdges = true;
