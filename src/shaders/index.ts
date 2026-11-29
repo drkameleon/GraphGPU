@@ -1278,3 +1278,64 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
   if (k == 1u) { visible[groups[wid.x] + inclusive - 1u] = id; }
 }
 `;
+
+/**
+ * Queries over node positions on the GPU (current while the GPU
+ * layout runs): the bounds of the visible nodes (with their radius),
+ * and the nodes whose centers are in a box. Bounds go through atomic
+ * min / max on order-preserving u32 keys of the floats.
+ *
+ * out: [minX, minY, maxX, maxY] keys, then a count and the ids found
+ */
+export const QUERY_SHADER = /* wgsl */ `
+
+struct QueryParams {
+  box: vec4f,          // minX, minY, maxX, maxY (world)
+  count: u32,          // node slots
+  radiusScale: f32,    // world radius per unit of size
+  _pad0: u32,
+  _pad1: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: QueryParams;
+@group(0) @binding(1) var<storage, read> positions: array<vec2f>;
+@group(0) @binding(2) var<storage, read> sizes: array<f32>;
+@group(0) @binding(3) var<storage, read> flags: array<u32>;
+@group(0) @binding(4) var<storage, read_write> out: array<atomic<u32>>;
+
+const NODE_HIDDEN: u32 = 2u;
+
+/** A float as a u32 that sorts the same way */
+fn key(f: f32) -> u32 {
+  let bits = bitcast<u32>(f);
+  return select(bits | 0x80000000u, ~bits, (bits & 0x80000000u) != 0u);
+}
+
+fn counts(id: u32) -> bool {
+  return id < params.count && sizes[id] > 0.0 && (flags[id] & NODE_HIDDEN) == 0u;
+}
+
+@compute @workgroup_size(64)
+fn cs_bounds(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (!counts(id)) { return; }
+  let p = positions[id];
+  if (p.x != p.x || p.y != p.y) { return; }   // NaN
+  let r = sizes[id] * params.radiusScale;
+  atomicMin(&out[0], key(p.x - r));
+  atomicMin(&out[1], key(p.y - r));
+  atomicMax(&out[2], key(p.x + r));
+  atomicMax(&out[3], key(p.y + r));
+}
+
+@compute @workgroup_size(64)
+fn cs_in_box(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (!counts(id)) { return; }
+  let p = positions[id];
+  let b = params.box;
+  if (p.x < b.x || p.x > b.z || p.y < b.y || p.y > b.w) { return; }
+  let k = atomicAdd(&out[4], 1u);
+  atomicStore(&out[5u + k], id);
+}
+`;

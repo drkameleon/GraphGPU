@@ -249,6 +249,7 @@ export class GraphGPU {
         // Hover through GPU picking: while the GPU layout runs (positions
         // are only current on the GPU then), or always if asked
         this.controls.asyncPick = (x, y) => this.renderer.pick(x, y);
+        this.controls.asyncBox = (x0, y0, x1, y1) => this.renderer.nodesInBox(x0, y0, x1, y1);
         this.controls.useAsyncPick = () => {
             const mode = options.interaction?.gpuPicking ?? 'auto';
             if (!this.renderer.canPick || mode === false) return false;
@@ -994,6 +995,13 @@ export class GraphGPU {
      *   g.fitView(0.1, g.getSelectedNodes(), { animate: true });
      */
     fitView(padding: number = 0.1, nodes?: Iterable<NodeRef>, opts?: ViewOptions): Promise<void> {
+        // While the GPU layout runs, the GPU's positions are the current ones
+        if (!nodes && this.renderer.canQuery && (this.gpuLayout?.isRunning() ?? false)) {
+            return this.renderer.nodeBounds().then((b) => {
+                if (!b) return;
+                return this.moveCamera(() => this.camera.fitBounds(b[0], b[1], b[2], b[3], padding), opts);
+            });
+        }
         let minX = Infinity, minY = Infinity;
         let maxX = -Infinity, maxY = -Infinity;
         const pos = this.graph.positions;

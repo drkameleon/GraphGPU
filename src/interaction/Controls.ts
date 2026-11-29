@@ -933,6 +933,17 @@ export class InteractionController {
         const [bx, by] = this.camera.screenToWorld(this.drag.lastX, this.drag.lastY);
         const minX = Math.min(ax, bx), maxX = Math.max(ax, bx);
         const minY = Math.min(ay, by), maxY = Math.max(ay, by);
+        // Positions only current on the GPU (GPU layout): ask it
+        if (this.asyncBox && this.useAsyncPick?.()) {
+            void this.asyncBox(minX, minY, maxX, maxY).then((ids) => {
+                for (const id of ids) {
+                    if (!this.graph.isNodeVisible(id) || this.selectedNodes.has(id)) continue;
+                    this.selectedNodes.add(id);
+                    this.emit('node:select', this.graph.getNode(id), e);
+                }
+            }, () => undefined);
+            return;
+        }
         const pos = this.graph.positions;
         for (let id = 0; id < this.graph.nodeSlots; id++) {
             if (!this.graph.isNodeVisible(id) || this.selectedNodes.has(id)) continue;
@@ -1064,7 +1075,9 @@ export class InteractionController {
 
     /** Pick on the GPU (set by the owner): exactly what's drawn, from the GPU's positions */
     asyncPick?: (x: number, y: number) => Promise<{ type: 'node' | 'edge'; slot: number } | null>;
-    /** Whether hover goes through asyncPick right now (e.g. while the GPU layout runs) */
+    /** Box selection on the GPU (set by the owner): visible nodes with centers in a world box */
+    asyncBox?: (minX: number, minY: number, maxX: number, maxY: number) => Promise<number[]>;
+    /** Whether hover and box selection go through the GPU right now (e.g. while the GPU layout runs) */
     useAsyncPick?: () => boolean;
 
     /** The latest hover point waiting for a pick (one pick in flight at a time) */

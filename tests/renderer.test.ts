@@ -1147,6 +1147,22 @@ describe('Renderer: GPU picking', () => {
     });
 });
 
+describe('Renderer: GPU queries', () => {
+    it('fits the view to the GPU bounds while the GPU layout runs', async () => {
+        await flushFrames(1);
+        const r = (g as unknown as { renderer: { nodeBounds: () => Promise<unknown> } }).renderer;
+        const bounds = vi.spyOn(r, 'nodeBounds').mockResolvedValue([10, 10, 12, 12]);
+        await g.fitView(0);
+        expect(bounds).not.toHaveBeenCalled(); // no GPU layout: CPU positions
+        await g.startGPULayout({ maxIterations: 1000 });
+        await g.fitView(0);
+        expect(bounds).toHaveBeenCalledTimes(1);
+        expect(g.getView().x).toBeCloseTo(11);
+        expect(g.getView().y).toBeCloseTo(11);
+        g.stopLayout();
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');

@@ -912,6 +912,19 @@ export abstract class BaseRenderer {
         return false;
     }
 
+    /** Bounds / box queries from the GPU's positions (WebGPU); others resolve null / [] */
+    nodeBounds(): Promise<[number, number, number, number] | null> {
+        return Promise.resolve(null);
+    }
+
+    nodesInBox(_minX: number, _minY: number, _maxX: number, _maxY: number): Promise<number[]> {
+        return Promise.resolve([]);
+    }
+
+    get canQuery(): boolean {
+        return false;
+    }
+
     /** The WebGPU device (for the GPU layout); null for other backends */
     getDevice(): GPUDevice | null {
         return null;
