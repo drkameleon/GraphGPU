@@ -186,6 +186,7 @@ export abstract class BaseRenderer {
     constructor(
         protected graph: Graph,
         protected options: GraphGPUOptions,
+        camera?: Camera,
     ) {
         // Resolve canvas
         if (typeof options.canvas === 'string') {
@@ -211,11 +212,32 @@ export abstract class BaseRenderer {
             : [0.02, 0.02, 0.04, 1.0] as [number, number, number, number];
         this.backgroundColor = bg as [number, number, number, number];
 
-        this.camera = new Camera(
+        // (shared, when one renderer takes over from another)
+        this.camera = camera ?? new Camera(
             this.canvas.width,
             this.canvas.height,
             options.interaction?.zoomRange ?? [0.01, 100],
         );
+    }
+
+    /**
+     * Take over the settings and state of another renderer (one that
+     * couldn't start): appearance set at runtime, selection, hover,
+     * highlight. Before init().
+     */
+    adoptState(from: BaseRenderer): void {
+        this.nodeScale = from.nodeScale;
+        this.edgeOpacity = from.edgeOpacity;
+        this.edgeWidth = from.edgeWidth;
+        this.arrows = from.arrows;
+        this.labelsVisible = from.labelsVisible;
+        this.backgroundColor = from.backgroundColor;
+        this.nodeFlags = from.nodeFlags.slice();
+        this.selectedEdges = new Set(from.selectedEdges);
+        this.highlightedNodes = new Set(from.highlightedNodes);
+        this.highlightedEdges = new Set(from.highlightedEdges);
+        this.hovered = from.hovered;
+        this.allFlagsChanged();
     }
 
     /** The init() in progress or done (null: not started, or failed) */
@@ -282,6 +304,28 @@ export abstract class BaseRenderer {
 
     /** Called (by the owner) right before recovering from a lost device / context */
     onDeviceLost?: () => void;
+
+    /**
+     * Everything on the GPU is gone (device / context lost): forget
+     * it, so the next frame after recovery uploads it all again
+     */
+    protected forgetGPUState(): void {
+        if (this.externalPositions) {
+            this.externalPositions = false;
+            this.graph.trackPositionEdits(false);
+        }
+        this.gpuTime = undefined;
+        this.gpuNodeCapacity = 0;
+        this.gpuEdgeCapacity = 0;
+        this.gpuCurveCapacity = 0;
+        this.edgesUploaded = false;
+        this.drawnEdges = 0;
+        this.curveCount = 0;
+        this.visibleEdges = 0;
+        this.graph.dirtyNodes = true;
+        this.graph.dirtyNodeAttributes = true;
+        this.allFlagsChanged();
+    }
 
     // =========================================================
     // Errors
@@ -732,6 +776,11 @@ export abstract class BaseRenderer {
             this.graph.dirtyEdges ||
             this.graph.dirtyLabels ||
             this.selectionDirty;
+    }
+
+    /** Whether init() succeeded (and the backend is usable) */
+    isReady(): boolean {
+        return this.initialized;
     }
 
     /** Number of frames actually drawn so far */

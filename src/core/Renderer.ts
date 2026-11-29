@@ -124,24 +124,10 @@ export class Renderer extends BaseRenderer implements PositionTarget {
         this.onDeviceLost?.();
 
         // Forget all GPU-side state
-        if (this.externalPositions) {
-            this.externalPositions = false;
-            this.graph.trackPositionEdits(false);
-        }
+        this.forgetGPUState();
         this.msaaTexture = null;
         this.gpuCurves = null;
         this.timing = null;
-        this.gpuTime = undefined;
-        this.gpuNodeCapacity = 0;
-        this.gpuEdgeCapacity = 0;
-        this.edgesUploaded = false;
-        this.drawnEdges = 0;
-        this.gpuCurveCapacity = 0;
-        this.curveCount = 0;
-        this.visibleEdges = 0;
-        this.graph.dirtyNodes = true;
-        this.graph.dirtyNodeAttributes = true;
-        this.selectionDirty = true;
 
         // A few tries, further and further apart (the GPU process may
         // be restarting), then give up loudly

@@ -32,10 +32,10 @@
 
 ### What does this do?
 
-**GraphGPU** is a hardware-accelerated graph visualization library. Nodes, edges and selection halos are drawn through WebGPU pipelines (labels go on a Canvas2D overlay on top). The physics simulation (force-directed layout) runs on either CPU or GPU compute shaders, with a model featuring gravitational repulsion, Hooke's law springs, central gravity, and proper velocity integration.
+**GraphGPU** is a hardware-accelerated graph visualization library. Nodes, edges and selection halos are drawn through WebGPU pipelines, or WebGL2 where there's no WebGPU (labels go on a Canvas2D overlay on top). The physics simulation (force-directed layout) runs on either CPU or GPU compute shaders, with a model featuring gravitational repulsion, Hooke's law springs, central gravity, and proper velocity integration.
 
 > [!NOTE]
-> WebGPU is supported in Chrome 113+, Edge 113+, and Firefox Nightly. Safari has experimental support behind a flag. GraphGPU shows a fallback message on unsupported browsers.
+> GraphGPU draws with WebGPU where it's available (Chrome & Edge 113+, Safari 26+, Firefox 141+ on Windows), and falls back to WebGL2 everywhere else (every current browser, including where WebGPU is disabled or blocklisted: older versions, many Linux / Android setups, VMs and remote desktops, headless CI). Both draw the same; WebGL2 just has no GPU layout (`startGPULayout()` runs the CPU layout instead). `g.getBackend()` says which one is in use; `renderer: 'webgpu' | 'webgl'` forces one.
 
 ### How do I use it?
 
@@ -126,8 +126,9 @@ new GraphGPU({
         property?: string,      // node property to show (default: name, then title, then tag)
         maxLength?: number,     // truncate with an ellipsis
     },
-    onWebGPUUnavailable?: () => void,
-    onDeviceLost?: (info) => void,  // the renderer recovers by itself (a few tries)
+    renderer?: 'auto' | 'webgpu' | 'webgl', // default 'auto': WebGPU, else WebGL2
+    onWebGPUUnavailable?: () => void,  // no way to draw at all (neither backend works)
+    onDeviceLost?: (info) => void,  // the renderer recovers by itself (a few tries; WebGL: context restore)
     onError?: (error) => void,      // GPU errors, also the `error` event (else: the console)
 })
 ```
@@ -207,6 +208,7 @@ Camera moves take `{ animate: ms }` (or `true`: 400 ms) to get there smoothly (e
 | `getTagColors()` | Get current tag→color assignments |
 | `requestRender()` | Redraw after changes the library can't detect (e.g. editing raw buffers) |
 | `getFps()` | Frames drawn per second (0 while idle) |
+| `getBackend()` | `'webgpu'`, `'webgl'`, or `null` (before `init()`, or no way to draw) |
 
 #### Interaction
 
@@ -352,9 +354,12 @@ src/
     core/
         Graph.ts          # SoA graph data structure
         Camera.ts         # 2D camera with pan/zoom/fit
-        Renderer.ts       # WebGPU render pipeline + Canvas2D labels
+        BaseRenderer.ts   # Render loop, uploads (what & when), flags, Canvas2D labels
+        Renderer.ts       # WebGPU backend
+        GLRenderer.ts     # WebGL2 backend (fallback)
     shaders/
         index.ts          # WGSL vertex/fragment/compute shaders
+        gl.ts             # GLSL ES 3.00 shaders (WebGL2)
     interaction/
         Controls.ts       # Pointer input: pan, zoom, pinch, drag, picking, events
         SpatialIndex.ts   # Uniform grid for node picking
@@ -371,9 +376,9 @@ src/
         palette.ts        # 8 built-in color palettes
     types/
         index.ts          # TypeScript type definitions
-tests/                    # Unit tests (vitest, happy-dom, fake GPU device)
+tests/                    # Unit tests (vitest, happy-dom, fake GPU device / WebGL2 context)
     gpu/smoke.ts          # Real-GPU smoke test (Deno WebGPU)
-e2e/                      # Browser tests (Playwright + Chromium WebGPU)
+e2e/                      # Browser tests (Playwright + Chromium, on WebGPU and on WebGL2)
 bench/                    # Benchmarks (tinybench) + base-vs-head comparison
 ```
 

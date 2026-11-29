@@ -146,3 +146,49 @@ fn loopAt(center: vec2f, nodeRadius: f32, baseWidth: f32, lane: u32, t: f32) -> 
   return out;
 }
 `;
+
+/** GLSL ES 3.00 versions of the above (same constants), for the WebGL2 backend */
+export const CURVES_GLSL = /* glsl */ `
+const uint CURVE_SEGMENTS = ${CURVE_SEGMENTS}u;
+const float CURVE_BEND = ${CURVE_BEND.toFixed(6)};
+const float LOOP_RADIUS = ${LOOP_RADIUS.toFixed(6)};
+const float LOOP_MIN_RADIUS = ${LOOP_MIN_RADIUS.toFixed(6)};
+const float PI = 3.14159265358979;
+
+float laneSteps(uint lane) {
+  if (lane == 0u) return 0.0;
+  float steps = float((lane + 1u) >> 1u);
+  return (lane & 1u) == 1u ? steps : -steps;
+}
+
+// Point and tangent (not normalized) at t along an edge's curve, world space
+struct CurvePoint { vec2 pos; vec2 dir; };
+
+CurvePoint bezierAt(vec2 a, vec2 b, uint src, uint tgt, uint lane, float t) {
+  float flip = src > tgt ? -1.0 : 1.0;
+  float k = laneSteps(lane) * CURVE_BEND * flip;
+  vec2 d = b - a;
+  vec2 c = (a + b) * 0.5 + vec2(-d.y, d.x) * k;
+  float u = 1.0 - t;
+  CurvePoint p;
+  p.pos = u * u * a + 2.0 * u * t * c + t * t * b;
+  p.dir = 2.0 * u * (c - a) + 2.0 * t * (b - c);
+  return p;
+}
+
+CurvePoint loopAt(vec2 center, float nodeRadius, float baseWidth, uint lane, float t) {
+  float ring = float(lane >> 2u);
+  float radius = max(LOOP_RADIUS * nodeRadius, LOOP_MIN_RADIUS * baseWidth) * (1.0 + 0.5 * ring);
+  float angle = PI / 4.0 + float(lane & 3u) * (PI / 2.0) + ring * (PI / 4.0);
+  vec2 u = vec2(cos(angle), sin(angle));
+  float dist = nodeRadius + radius * 0.4;
+  float c = clamp((dist * dist + radius * radius - nodeRadius * nodeRadius) / (2.0 * dist * radius), -1.0, 1.0);
+  float halfAngle = acos(c);
+  float sweep = 2.0 * (PI - halfAngle);
+  float a = angle + PI + halfAngle + sweep * t;
+  CurvePoint p;
+  p.pos = center + u * dist + vec2(cos(a), sin(a)) * radius;
+  p.dir = vec2(-sin(a), cos(a)) * (radius * sweep);
+  return p;
+}
+`;

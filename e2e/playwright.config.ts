@@ -33,7 +33,7 @@ const webgpuArgs = [
         : []),
 ];
 
-export default defineConfig({
+export default defineConfig<{ backend: 'webgpu' | 'webgl' }>({
     testDir: '.',
     outputDir: 'test-results',
     timeout: 30_000,
@@ -51,6 +51,12 @@ export default defineConfig({
             // Headed (under xvfb on CI): headless doesn't present
             // WebGPU canvases on SwiftShader
             use: { browserName: 'chromium', channel, headless: !process.env.E2E_HEADED, launchOptions: { args: webgpuArgs } },
+        },
+        {
+            // The same tests on the WebGL2 backend (see graph.spec.ts)
+            name: 'webgl',
+            testMatch: /graph\.spec/,
+            use: { browserName: 'chromium', channel, headless: !process.env.E2E_HEADED, launchOptions: { args: webgpuArgs }, backend: 'webgl' },
         },
         {
             name: 'no-webgpu',

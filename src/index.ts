@@ -10,6 +10,8 @@ import type {
 } from './types';
 import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
+import { GLRenderer } from './core/GLRenderer';
+import type { BaseRenderer } from './core/BaseRenderer';
 import { Camera } from './core/Camera';
 import { InteractionController, type PinnableLayout } from './interaction/Controls';
 import { ForceLayout, type StabilizeOptions } from './layout/ForceLayout';
@@ -90,7 +92,7 @@ export interface EdgeUpdate {
 
 export class GraphGPU {
     private graph: Graph;
-    private renderer: Renderer;
+    private renderer: BaseRenderer;
     private camera: Camera;
     private controls: InteractionController;
     private layout: ForceLayout | WorkerForceLayout | null = null;
@@ -126,26 +128,15 @@ export class GraphGPU {
                 : options.palette?.name,
         });
 
-        // Create renderer
-        this.renderer = new Renderer(this.graph, options);
+        // Create renderer: WebGPU, unless asked for WebGL2 (init()
+        // falls back to WebGL2 by itself, see there)
+        this.renderer = options.renderer === 'webgl'
+            ? new GLRenderer(this.graph, options)
+            : new Renderer(this.graph, options.renderer === 'webgpu' ? options : { ...options, onWebGPUUnavailable: undefined });
+        this.wireRenderer();
 
-        // Camera (temporary - renderer creates the real one)
+        // The camera lives on: a fallback renderer gets the same one
         this.camera = this.renderer.getCamera();
-
-        this.renderer.onFrame = (stats) => {
-            this.runAutoLayout();
-            this.controls.emit('render:frame', stats);
-        };
-
-        // The GPU layout lives on the device: stop it if that's lost
-        this.renderer.onDeviceLost = () => this.stopGPULayout();
-
-        // GPU errors: to onError and the error event, else the console
-        this.renderer.onError = (error) => {
-            options.onError?.(error);
-            if (this.controls.listens('error')) this.controls.emit('error', error);
-            else if (!options.onError) console.error(error.message);
-        };
 
         // Controls
         this.controls = new InteractionController(
@@ -235,12 +226,44 @@ export class GraphGPU {
     // Initialization
     // =========================================================
 
-    /** Initialize WebGPU and start rendering. Must be awaited. */
-    async init(): Promise<boolean> {
-        const ok = await this.renderer.init();
-        if (!ok) return false;
+    /** Hook the renderer's frames, device loss and errors up */
+    private wireRenderer(): void {
+        const options = this.options;
+        this.renderer.onFrame = (stats) => {
+            this.runAutoLayout();
+            this.controls.emit('render:frame', stats);
+        };
 
-        this.camera = this.renderer.getCamera();
+        // The GPU layout lives on the device: stop it if that's lost
+        this.renderer.onDeviceLost = () => this.stopGPULayout();
+
+        // GPU errors: to onError and the error event, else the console
+        this.renderer.onError = (error) => {
+            options.onError?.(error);
+            if (this.controls.listens('error')) this.controls.emit('error', error);
+            else if (!options.onError) console.error(error.message);
+        };
+    }
+
+    /**
+     * Initialize rendering (WebGPU, else WebGL2 unless `renderer` says
+     * otherwise) and start the render loop. Must be awaited. Resolves
+     * false if there's no way to draw here.
+     */
+    async init(): Promise<boolean> {
+        let ok = await this.renderer.init();
+        const auto = (this.options.renderer ?? 'auto') === 'auto';
+        if (!ok && auto && !(this.renderer instanceof GLRenderer)) {
+            // No WebGPU: WebGL2 takes over, with whatever was set meanwhile
+            const gl = new GLRenderer(this.graph, this.options, this.camera);
+            gl.adoptState(this.renderer);
+            this.renderer.destroy();
+            this.renderer = gl;
+            this.wireRenderer();
+            ok = await gl.init();
+            if (!ok) this.options.onWebGPUUnavailable?.();
+        }
+        if (!ok) return false;
 
         // Initialize label overlay
         this.renderer.initLabelOverlay();
@@ -824,9 +847,9 @@ export class GraphGPU {
         this.stopGPULayout();
 
         const device = this.renderer.getDevice();
-        if (!device) {
+        if (!device || !(this.renderer instanceof Renderer)) {
             // Fallback to CPU
-            console.warn('graphGPU: GPU compute not available, falling back to CPU layout');
+            console.warn('graphGPU: GPU compute not available (no WebGPU), falling back to CPU layout');
             this.startLayout(opts);
             return;
         }
@@ -1289,6 +1312,12 @@ export class GraphGPU {
         this.renderer.setLabelsVisible(visible);
     }
 
+    /** The backend drawing the graph: 'webgpu', 'webgl', or null before init() (or if none works) */
+    getBackend(): 'webgpu' | 'webgl' | null {
+        if (!this.renderer.isReady()) return null;
+        return this.renderer instanceof GLRenderer ? 'webgl' : 'webgpu';
+    }
+
     /**
      * Get current frames per second.
      */
@@ -1637,6 +1666,7 @@ export type { GraphRemovalListener } from './core/Graph';
 export { Camera } from './core/Camera';
 export { Renderer } from './core/Renderer';
 export { BaseRenderer } from './core/BaseRenderer';
+export { GLRenderer } from './core/GLRenderer';
 export { ForceLayout } from './layout/ForceLayout';
 export type { StabilizeOptions } from './layout/ForceLayout';
 export { GPUForceLayout } from './layout/GPUForceLayout';

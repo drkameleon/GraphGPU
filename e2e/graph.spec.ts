@@ -2,12 +2,20 @@
 // graphGPU - browser tests: rendering, interaction, layout
 // ============================================================
 
-import { test, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
+
+/** The backend under test: the 'webgl' project runs these tests on WebGL2 */
+const test = base.extend<{ backend: 'webgpu' | 'webgl' }>({
+    backend: ['webgpu', { option: true }],
+});
+
+let backend: 'webgpu' | 'webgl' = 'webgpu';
+test.beforeEach(({ backend: b }) => { backend = b; });
 
 /** Open the fixture and wait for the first frame */
 async function open(page: Page): Promise<void> {
     if (process.env.E2E_DEBUG) page.on('console', m => console.log(`[browser] ${m.type()}: ${m.text()}`));
-    await page.goto('/');
+    await page.goto(`/?renderer=${backend}`);
     if (process.env.E2E_DEBUG) {
         console.log(await page.evaluate(async () => {
             const a = await navigator.gpu?.requestAdapter();
@@ -25,8 +33,9 @@ async function open(page: Page): Promise<void> {
                 return adapter ? `adapter: ${JSON.stringify(adapter.info)}` : 'no adapter';
             } catch (e) { return String(e); }
         });
-        expect(ok, `WebGPU initializes (${why})`).toBe(true);
+        expect(ok, `${backend} initializes (${why})`).toBe(true);
     }
+    expect(await page.evaluate(() => window.g.getBackend())).toBe(backend);
     await frames(page, 3);
 }
 
@@ -180,7 +189,8 @@ test.describe('layout', () => {
         expect(moved.n).toBeGreaterThan(300);
     });
 
-    test('runs the GPU layout and hands positions back', async ({ page }) => {
+    test('runs the GPU layout and hands positions back', async ({ page, backend }) => {
+        test.skip(backend === 'webgl', 'no GPU layout on WebGL2');
         await open(page);
         const result = await page.evaluate(async () => {
             const g = window.g;

@@ -153,7 +153,16 @@ export interface GraphGPUOptions {
     /** Label rendering options */
     labels?: LabelOptions;
 
-    /** Called when WebGPU is not available */
+    /**
+     * Graphics backend. 'auto' (default): WebGPU where available,
+     * else WebGL2 (CPU layouts only); 'webgpu' / 'webgl': only that one.
+     */
+    renderer?: 'auto' | 'webgpu' | 'webgl';
+
+    /**
+     * Called when the graph can't be drawn: no usable backend (with
+     * `renderer: 'auto'`, neither WebGPU nor WebGL2). init() resolves false.
+     */
     onWebGPUUnavailable?: () => void;
 
     /**
