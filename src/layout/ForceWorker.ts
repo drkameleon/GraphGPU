@@ -31,6 +31,8 @@ export type ForceWorkerRequest =
         weights?: Float32Array;
         /** First frame of a run: reset the run counters */
         restart?: boolean;
+        /** Finish at this many iterations (default: maxIterations) */
+        limit?: number;
     }
     | { type: 'pin' | 'unpin'; node: number }
     | { type: 'reset' };
@@ -82,7 +84,7 @@ export function createForceWorker(post: Post): (msg: ForceWorkerRequest) => void
                 if (msg.weights) graph.edgeWeights = msg.weights;
                 if (msg.restart) layout.restart();
 
-                const { energy, finished } = layout.advance();
+                const { energy, finished } = layout.advance(msg.limit);
                 post({
                     type: 'frame',
                     positions: positions.buffer,

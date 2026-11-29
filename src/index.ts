@@ -12,13 +12,14 @@ import { Graph, SLOT_SPAN } from './core/Graph';
 import { Renderer } from './core/Renderer';
 import { Camera } from './core/Camera';
 import { InteractionController, type PinnableLayout } from './interaction/Controls';
-import { ForceLayout } from './layout/ForceLayout';
+import { ForceLayout, type StabilizeOptions } from './layout/ForceLayout';
 import { GPUForceLayout, type GPUForceConfig } from './layout/GPUForceLayout';
 import { resolveLayoutOptions } from './layout/options';
 import { WorkerForceLayout, AUTO_WORKER_NODES } from './layout/WorkerForceLayout';
 import { circularLayout, gridLayout, type StaticLayoutOptions } from './layout/StaticLayouts';
 import { PALETTES } from './utils/palette';
 import { parseColor } from './utils/color';
+import { hashPoint } from './utils/random';
 
 /** Options for put() */
 export interface PutOptions {
@@ -28,6 +29,12 @@ export interface PutOptions {
     color?: string;
     /** Unique external key (e.g. its database id): use it in place of the id */
     key?: string;
+    /**
+     * Start next to this node (when x/y aren't given), e.g. the node
+     * that was expanded. Without it, a node added once a layout has
+     * run starts next to the first neighbor it gets linked to.
+     */
+    near?: NodeRef;
 }
 
 /** Changes for update(): only what's given changes */
@@ -127,6 +134,7 @@ export class GraphGPU {
                 this.controls.forget([id], []);
                 this.renderer.setSelection(id, false);
                 if (this.pins.delete(id)) this.unpinInLayouts(id);
+                this.fresh.delete(id);
             } else if (type === 'edge') {
                 this.controls.forget([], [id]);
                 this.renderer.setEdgeSelection(id, false);
@@ -136,6 +144,9 @@ export class GraphGPU {
                 this.pins.clear();
                 this.renderer.clearSelection();
                 this.renderer.clearEdgeSelection();
+                // A new graph: its first load isn't laid out yet
+                this.fresh.clear();
+                this.placing = false;
             }
         });
 
@@ -233,15 +244,24 @@ export class GraphGPU {
             renderOpts = propsOrOpts as PutOptions | undefined;
         }
 
-        return this.graph.nodeHandle(this.graph.addNode({
+        const x = renderOpts?.x;
+        const y = renderOpts?.y;
+        // Resolve before adding: a bad anchor shouldn't leave a node behind
+        const near = renderOpts?.near !== undefined ? this.slotOfNode(renderOpts.near) : -1;
+        const slot = this.graph.addNode({
             tag,
             key: renderOpts?.key,
             properties,
-            x: renderOpts?.x,
-            y: renderOpts?.y,
+            x,
+            y,
             size: renderOpts?.size,
             color: renderOpts?.color,
-        }));
+        });
+        if (x === undefined && y === undefined) {
+            if (near >= 0) this.placeNear(slot, near, this.trackFresh(slot, true)!);
+            else this.trackFresh(slot);
+        }
+        return this.graph.nodeHandle(slot);
     }
 
     /**
@@ -256,7 +276,90 @@ export class GraphGPU {
     putMany(tag: string, items: Record<string, unknown>[]): NodeId[] {
         return this.graph.addNodes(
             items.map(props => ({ tag, properties: props })),
-        ).map(slot => this.graph.nodeHandle(slot));
+        ).map(slot => {
+            this.trackFresh(slot);
+            return this.graph.nodeHandle(slot);
+        });
+    }
+
+    // =========================================================
+    // Placement: new nodes start next to their neighbors
+    // =========================================================
+    // Before any layout has run, nodes keep their seeded spot (the
+    // first load gets laid out as a whole). After that, a node added
+    // without x/y is "fresh" until it's linked to a node that has a
+    // place: it then moves next to it (between them, for several),
+    // instead of starting somewhere random and getting dragged across
+    // the graph by the layout. A fresh node that got moved meanwhile
+    // (layout, drag, setPosition) has a place: it's left alone.
+
+    /** A layout has run: from now on, new nodes are placed */
+    private placing: boolean = false;
+
+    /** Fresh nodes: slot → where it is now, and the sum of its anchors */
+    private fresh = new Map<number, { x: number; y: number; ax: number; ay: number; n: number }>();
+
+    /** Ring radius around the anchors: the layout's spring length */
+    private placeRadius?: number;
+
+    /** Every node has a place now (a layout is about to arrange them) */
+    private layoutStarted(): void {
+        this.placing = true;
+        this.fresh.clear();
+    }
+
+    /** Remember a new node as fresh (once a layout has run, or if `force`) */
+    private trackFresh(slot: number, force: boolean = false) {
+        if (!this.placing && !force) return undefined;
+        const pos = this.graph.positions;
+        const entry = { x: pos[slot * 2], y: pos[slot * 2 + 1], ax: 0, ay: 0, n: 0 };
+        this.fresh.set(slot, entry);
+        return entry;
+    }
+
+    /** A fresh node's entry, if it's still where it was put */
+    private freshEntry(slot: number) {
+        const entry = this.fresh.get(slot);
+        if (!entry) return undefined;
+        const pos = this.graph.positions;
+        if (pos[slot * 2] !== entry.x || pos[slot * 2 + 1] !== entry.y) {
+            // Moved by something else: it has a place
+            this.fresh.delete(slot);
+            return undefined;
+        }
+        return entry;
+    }
+
+    /** An edge was added: place a fresh end next to the other one (if that has a place) */
+    private attach(a: number, b: number): void {
+        if (a === b) return;
+        const ea = this.freshEntry(a);
+        const eb = this.freshEntry(b);
+        // Placed nodes, and fresh ones that already got placed, are anchors
+        if (ea && (!eb || eb.n > 0)) this.placeNear(a, b, ea);
+        else if (eb && (!ea || ea.n > 0)) this.placeNear(b, a, eb);
+    }
+
+    /** Move a fresh node next to (the centroid of) its anchors so far */
+    private placeNear(slot: number, anchor: number, entry: { x: number; y: number; ax: number; ay: number; n: number }): void {
+        const pos = this.graph.positions;
+        entry.ax += pos[anchor * 2];
+        entry.ay += pos[anchor * 2 + 1];
+        entry.n++;
+
+        // A small ring around them, the spot on it seeded by the node
+        const [u, v] = hashPoint(this.graph.getNodeKey(slot) ?? `#${slot}`, this.options.seed ?? 1);
+        const angle = u * Math.PI * 2;
+        this.placeRadius ??= resolveLayoutOptions<LayoutOptions>(this.options.layout).springLength ?? 0.2;
+        const r = this.placeRadius * (0.5 + 0.5 * v);
+        this.graph.setNodePosition(
+            slot,
+            entry.ax / entry.n + Math.cos(angle) * r,
+            entry.ay / entry.n + Math.sin(angle) * r,
+        );
+        // As stored (float32), to tell later whether it moved
+        entry.x = pos[slot * 2];
+        entry.y = pos[slot * 2 + 1];
     }
 
     /**
@@ -309,6 +412,7 @@ export class GraphGPU {
                     key: opts?.key,
                     weight: opts?.weight,
                 })));
+                if (this.fresh.size > 0) this.attach(src, tgt);
             }
         }
 
@@ -493,10 +597,39 @@ export class GraphGPU {
     }
 
     /**
+     * Run the CPU force layout until it settles (or for `iterations`
+     * ticks), as fast as it goes rather than one frame at a time,
+     * yielding to the page in between: e.g. to lay a graph out before
+     * showing it. Big graphs run in a worker (see `useWorker`). Stops
+     * any running layout; stopLayout() cancels it. Resolves with the
+     * ticks run.
+     *
+     * @example
+     *   await g.stabilize({ onProgress: (i) => bar.value = i });
+     *   g.fitView();
+     */
+    async stabilize(opts?: Parameters<GraphGPU['startLayout']>[0] & StabilizeOptions): Promise<number> {
+        this.autoLayoutPending = false;
+        const wasAnimated = this.layout?.isAnimated() ?? false;
+        this.stopLayout();
+        this.layout?.destroy();
+
+        const { iterations, onProgress, ...layoutOpts } = opts ?? {};
+        const layout = this.createLayout(layoutOpts);
+        this.layout = layout;
+        const ticks = await layout.stabilize({ iterations, onProgress });
+
+        // Back to live physics, unless another layout took over meanwhile
+        if (wasAnimated && this.layout === layout) layout.setAnimated(true);
+        return ticks;
+    }
+
+    /**
      * A CPU force layout (`opts` over the `layout` options), in a worker
      * if asked for. 'auto' is decided here, by the graph's size now.
      */
     private createLayout(overrides?: object): ForceLayout | WorkerForceLayout {
+        this.layoutStarted();
         const opts = resolveLayoutOptions<LayoutOptions>(this.options.layout, overrides, { type: 'force' });
         const useWorker = opts.useWorker === undefined || opts.useWorker === 'auto'
             ? this.graph.numNodes >= AUTO_WORKER_NODES
@@ -569,6 +702,7 @@ export class GraphGPU {
             return;
         }
 
+        this.layoutStarted();
         // Shares the renderer's positions buffer: no per-frame copies
         const config = resolveLayoutOptions<Partial<GPUForceConfig>>(this.options.layout, opts);
         this.gpuLayout = new GPUForceLayout(device, this.graph, config, this.renderer);
@@ -672,6 +806,7 @@ export class GraphGPU {
         for (const id of this.graph.activeNodeIds()) maxSize = Math.max(maxSize, this.graph.sizes[id]);
         const spacing = opts?.spacing ?? Math.max(0.02, maxSize * this.renderer.getNodeScale() * 0.01 * 2 * 1.5);
         const options = { ...opts, spacing };
+        this.layoutStarted();
         if (type === 'circular') circularLayout(this.graph, options);
         else gridLayout(this.graph, options);
     }
@@ -1034,6 +1169,7 @@ export type { GraphRemovalListener } from './core/Graph';
 export { Camera } from './core/Camera';
 export { Renderer } from './core/Renderer';
 export { ForceLayout } from './layout/ForceLayout';
+export type { StabilizeOptions } from './layout/ForceLayout';
 export { GPUForceLayout } from './layout/GPUForceLayout';
 export { WorkerForceLayout } from './layout/WorkerForceLayout';
 export { circularLayout, gridLayout } from './layout/StaticLayouts';

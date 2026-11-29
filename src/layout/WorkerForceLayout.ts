@@ -18,7 +18,7 @@
 
 import type { LayoutOptions } from '../types';
 import type { Graph } from '../core/Graph';
-import { ForceLayout } from './ForceLayout';
+import { ForceLayout, nextTask, DEFAULT_MAX_ITERATIONS, type StabilizeOptions } from './ForceLayout';
 import type { ForceWorkerFrame, ForceWorkerRequest } from './ForceWorker';
 import './ForceWorker';
 
@@ -92,6 +92,14 @@ export class WorkerForceLayout {
     private pending: boolean = false;
     /** Next frame starts a new run */
     private restartNext: boolean = false;
+
+    /** A stabilize() run: frames go back to back, not once per animation frame */
+    private stabilizing: {
+        limit: number;
+        iteration: number;
+        onProgress?: StabilizeOptions['onProgress'];
+        resolve: (iterations: number) => void;
+    } | null = null;
 
     /** Positions as sent with the in-flight frame (to spot main-thread edits) */
     private sent: Float32Array = new Float32Array(0);
@@ -177,6 +185,28 @@ export class WorkerForceLayout {
         if (!this.pending) this.sendFrame();
     }
 
+    /**
+     * Run until settled (or `iterations` ticks), as fast as it goes:
+     * frames go back to back instead of once per animation frame.
+     * See ForceLayout.stabilize(). Resolves with the ticks run.
+     */
+    stabilize(opts: StabilizeOptions = {}): Promise<number> {
+        if (this.fallback) return this.local.stabilize(opts);
+        this.stop();
+        if (!this.worker && !this.startWorker()) {
+            this.useFallback(false);
+            return this.local.stabilize(opts);
+        }
+        const limit = opts.iterations ?? this.opts.maxIterations ?? DEFAULT_MAX_ITERATIONS;
+        return new Promise((resolve) => {
+            this.stabilizing = { limit, iteration: 0, onProgress: opts.onProgress, resolve };
+            this.running = true;
+            this.restartNext = true;
+            this.onStart?.();
+            if (!this.pending) this.sendFrame();
+        });
+    }
+
     stop(): void {
         if (this.fallback) {
             this.local.stop();
@@ -186,9 +216,18 @@ export class WorkerForceLayout {
             cancelAnimationFrame(this.frameId);
             this.frameId = 0;
         }
+        this.finishStabilizing();
         if (!this.running) return;
         this.running = false;
         this.onStop?.();
+    }
+
+    /** Resolve a stabilize() run, if there is one */
+    private finishStabilizing(): void {
+        const run = this.stabilizing;
+        if (!run) return;
+        this.stabilizing = null;
+        run.resolve(run.iteration);
     }
 
     isRunning(): boolean {
@@ -241,9 +280,17 @@ export class WorkerForceLayout {
 
         // Mid-run: carry on without a second onStart
         const wasRunning = this.running;
+        const run = this.stabilizing;
+        this.stabilizing = null;
         this.running = false;
         if (wasRunning) this.local.onStart = undefined;
-        if (this.animated) this.local.setAnimated(true);
+        if (run) {
+            // Finish a stabilize() run on the main thread
+            this.local.stabilize({
+                iterations: Math.max(run.limit - run.iteration, 0),
+                onProgress: run.onProgress,
+            }).then((n) => run.resolve(run.iteration + n));
+        } else if (this.animated) this.local.setAnimated(true);
         else if (resume) this.local.start();
         this.local.onStart = () => this.onStart?.();
     }
@@ -251,7 +298,9 @@ export class WorkerForceLayout {
     /** Hand the positions (and any graph changes) to the worker */
     private sendFrame(): void {
         this.frameId = 0;
-        if (!this.running || !this.worker) return;
+        // Not running, or a frame is already in flight (one at a time:
+        // the buffer is in the worker)
+        if (!this.running || !this.worker || this.pending) return;
 
         const g = this.graph;
         const len = g.nodeSlots * 2;
@@ -291,6 +340,7 @@ export class WorkerForceLayout {
             msg.restart = true;
             this.restartNext = false;
         }
+        if (this.stabilizing) msg.limit = this.stabilizing.limit;
 
         this.pending = true;
         this.worker.postMessage(msg, transfer);
@@ -320,6 +370,19 @@ export class WorkerForceLayout {
         g.dirtyEdges = true;
 
         this.onTick?.(frame.iteration, frame.energy);
+
+        const run = this.stabilizing;
+        if (run) {
+            run.iteration = frame.iteration;
+            run.onProgress?.(frame.iteration, frame.energy);
+            if (frame.finished || frame.iteration >= run.limit) {
+                this.stop();
+                return;
+            }
+            // Back to back, but let the page breathe in between
+            nextTask().then(() => this.sendFrame());
+            return;
+        }
 
         if (frame.finished && !this.animated) {
             this.stop();
