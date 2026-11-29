@@ -749,6 +749,64 @@ describe('Renderer: background', () => {
     });
 });
 
+describe('Renderer: pixel ratio', () => {
+    /** A matchMedia whose queries can be made to stop matching */
+    function fakeMatchMedia() {
+        const queries: { media: string; listeners: Set<() => void>; removed: boolean }[] = [];
+        vi.stubGlobal('matchMedia', (media: string) => {
+            const q = { media, listeners: new Set<() => void>(), removed: false };
+            queries.push(q);
+            return {
+                media,
+                addEventListener: (_: string, cb: () => void) => q.listeners.add(cb),
+                removeEventListener: (_: string, cb: () => void) => { q.listeners.delete(cb); q.removed = true; },
+            };
+        });
+        return queries;
+    }
+
+    async function withRatio(ratio: number, opts: { pixelRatio?: number } = {}) {
+        vi.stubGlobal('devicePixelRatio', ratio);
+        const queries = fakeMatchMedia();
+        const c = document.createElement('canvas');
+        document.body.appendChild(c);
+        vi.spyOn(c, 'getBoundingClientRect').mockReturnValue({
+            left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        installFakeWebGPU(c);
+        const h = new GraphGPU({ canvas: c, ...opts });
+        await h.init();
+        return { h, c, queries };
+    }
+
+    it('follows devicePixelRatio changes (zoom, another screen)', async () => {
+        const { h, c, queries } = await withRatio(1);
+        expect([c.width, c.height]).toEqual([400, 300]);
+        expect(queries.at(-1)!.media).toBe('(resolution: 1dppx)');
+
+        vi.stubGlobal('devicePixelRatio', 2);
+        for (const cb of queries.at(-1)!.listeners) cb();
+        expect([c.width, c.height]).toEqual([800, 600]);
+        // ...and keeps watching, at the new resolution
+        expect(queries.at(-1)!.media).toBe('(resolution: 2dppx)');
+        vi.stubGlobal('devicePixelRatio', 1.5);
+        for (const cb of queries.at(-1)!.listeners) cb();
+        expect([c.width, c.height]).toEqual([600, 450]);
+
+        h.destroy();
+        expect(queries.at(-1)!.removed).toBe(true);
+        c.remove();
+    });
+
+    it('keeps an explicit pixelRatio', async () => {
+        const { h, c, queries } = await withRatio(2, { pixelRatio: 1 });
+        expect(queries).toHaveLength(0);
+        expect(c.width).toBe(400);
+        h.destroy();
+        c.remove();
+    });
+});
+
 describe('Renderer: layout.type', () => {
     async function withLayout(type: 'force' | 'circular' | 'none' | undefined, setup?: (h: GraphGPU) => void) {
         const c = document.createElement('canvas');

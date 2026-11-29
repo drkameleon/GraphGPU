@@ -101,7 +101,7 @@ new GraphGPU({
     palette?: string | Palette, // default: 'default'
     background?: ColorInput,    // default: [0.02, 0.02, 0.04, 1]; alpha < 1 (or 'transparent') shows the page through
     antialias?: boolean,        // default: true
-    pixelRatio?: number,        // default: devicePixelRatio
+    pixelRatio?: number,        // default: devicePixelRatio (followed as it changes: browser zoom, other screens)
     maxNodes?: number,          // initial capacity (grows automatically), default: 4096
     maxEdges?: number,          // initial capacity (grows automatically), default: 8192
     autoResize?: boolean,       // follow canvas size changes, default: true
