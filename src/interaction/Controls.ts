@@ -11,7 +11,7 @@
 // the canvas.
 // ============================================================
 
-import type { NodeId, EdgeId, InteractionOptions, GraphGPUEventType, GraphGPUEventHandler } from '../types';
+import type { NodeId, EdgeId, InteractionOptions, GraphGPUEvent, GraphGPUEventType, GraphGPUEventHandler } from '../types';
 import type { Graph } from '../core/Graph';
 import { Camera } from '../core/Camera';
 
@@ -80,6 +80,13 @@ export class InteractionController {
     private selectedNodes: Set<NodeId> = new Set();
     private selectedEdges: Set<EdgeId> = new Set();
 
+    /**
+     * The DOM event being handled and its position (canvas pixels,
+     * and canvas pixels per CSS pixel), so that every event emitted
+     * meanwhile carries the pointer's position
+     */
+    private pointer: { event: Event; sx: number; sy: number; scale: number } | null = null;
+
     /** Active pointers (canvas coords), for pinch-zoom */
     private pointers = new Map<number, { x: number; y: number }>();
     private lastPinchDist: number = 0;
@@ -120,13 +127,13 @@ export class InteractionController {
         };
 
         // Bind handlers
-        this.boundPointerDown = this.onPointerDown.bind(this);
-        this.boundPointerMove = this.onPointerMove.bind(this);
-        this.boundPointerUp = this.onPointerUp.bind(this);
-        this.boundPointerCancel = this.onPointerCancel.bind(this);
-        this.boundPointerLeave = this.onPointerLeave.bind(this);
-        this.boundWheel = this.onWheel.bind(this);
-        this.boundDblClick = this.onDblClick.bind(this);
+        this.boundPointerDown = this.handle(this.onPointerDown);
+        this.boundPointerMove = this.handle(this.onPointerMove);
+        this.boundPointerUp = this.handle(this.onPointerUp);
+        this.boundPointerCancel = this.handle(this.onPointerCancel);
+        this.boundPointerLeave = this.handle(this.onPointerLeave);
+        this.boundWheel = this.handle(this.onWheel);
+        this.boundDblClick = this.handle(this.onDblClick);
 
         this.attach();
     }
@@ -416,10 +423,22 @@ export class InteractionController {
         const rect = this.canvas.getBoundingClientRect();
         const scaleX = rect.width > 0 ? this.canvas.width / rect.width : 1;
         const scaleY = rect.height > 0 ? this.canvas.height / rect.height : 1;
-        return [
-            (e.clientX - rect.left) * scaleX,
-            (e.clientY - rect.top) * scaleY,
-        ];
+        const sx = (e.clientX - rect.left) * scaleX;
+        const sy = (e.clientY - rect.top) * scaleY;
+        // Events emitted while handling this one are at this position
+        this.pointer = { event: e, sx, sy, scale: scaleX };
+        return [sx, sy];
+    }
+
+    /** Handle a DOM event: events emitted meanwhile carry its position */
+    private handle<E extends Event>(handler: (e: E) => void): (e: E) => void {
+        return (e: E) => {
+            try {
+                handler.call(this, e);
+            } finally {
+                this.pointer = null;
+            }
+        };
     }
 
     private onPointerDown(e: PointerEvent): void {
@@ -495,6 +514,7 @@ export class InteractionController {
     }
 
     private onPointerUp(e: PointerEvent): void {
+        this.getCanvasCoords(e);
         this.releasePointer(e);
 
         if (!this.drag.active || e.pointerId !== this.drag.pointerId) return;
@@ -558,6 +578,7 @@ export class InteractionController {
     }
 
     private onPointerCancel(e: PointerEvent): void {
+        this.getCanvasCoords(e);
         this.releasePointer(e);
         if (this.drag.active && e.pointerId === this.drag.pointerId) {
             this.cancelDrag();
@@ -565,6 +586,7 @@ export class InteractionController {
     }
 
     private onPointerLeave(e: PointerEvent): void {
+        this.getCanvasCoords(e);
         // Captured pointers keep reporting; only clear plain hover
         if (!this.drag.active && e.pointerType !== 'touch') {
             this.updateHover(null);
@@ -618,6 +640,10 @@ export class InteractionController {
             const [a, b] = [...this.pointers.values()];
             // Zoom by the change in finger distance, toward their midpoint
             this.camera.zoomBy(dist / this.lastPinchDist, (a.x + b.x) / 2, (a.y + b.y) / 2);
+            if (this.pointer) {
+                this.pointer.sx = (a.x + b.x) / 2;
+                this.pointer.sy = (a.y + b.y) / 2;
+            }
             this.emit('canvas:zoom', this.camera.getState());
         }
         this.lastPinchDist = dist;
@@ -816,8 +842,16 @@ export class InteractionController {
     /** Dispatch an event to its listeners (also used for layout/render events) */
     emit(type: GraphGPUEventType, target: unknown, originalEvent?: Event): void {
         const handlers = this.listeners.get(type);
-        if (!handlers) return;
-        const event = { type, target, originalEvent };
+        if (!handlers || handlers.size === 0) return;
+        const event: GraphGPUEvent = { type, target, originalEvent };
+        // Pointer-driven: where (CSS px from the canvas's corner, and world)
+        const p = this.pointer;
+        if (p) {
+            event.originalEvent ??= p.event;
+            event.x = p.sx / p.scale;
+            event.y = p.sy / p.scale;
+            [event.worldX, event.worldY] = this.camera.screenToWorld(p.sx, p.sy);
+        }
         for (const handler of handlers) {
             // A throwing handler must neither skip the other handlers
             // nor break off whatever emitted the event (e.g. leaving

@@ -649,3 +649,72 @@ describe('InteractionController: box selection', () => {
         expect(log).not.toContain('node:select');
     });
 });
+
+// -----------------------------------------------------------
+// Event positions
+// -----------------------------------------------------------
+
+describe('InteractionController: event positions', () => {
+    type Seen = { type: string; x?: number; y?: number; worldX?: number; worldY?: number; originalEvent?: Event };
+    function seen(...types: GraphGPUEventType[]): Seen[] {
+        const log: Seen[] = [];
+        for (const t of types) controls.on(t, (e) => log.push({ ...e }));
+        return log;
+    }
+
+    it('gives pointer events the position in CSS px and world coordinates', () => {
+        const log = seen('node:hover', 'node:click', 'node:select', 'canvas:click', 'node:hoverout');
+        fire('pointermove', 400, 300);
+        click(405, 300);
+        fire('pointermove', 50, 60);
+        click(50, 60);
+        for (const e of log) expect(e.originalEvent).toBeInstanceOf(PointerEvent);
+        expect(log.map((e) => [e.type, e.x, e.y])).toEqual([
+            ['node:hover', 400, 300],
+            ['node:select', 405, 300],
+            ['node:click', 405, 300],
+            ['node:hoverout', 50, 60],
+            ['canvas:click', 50, 60],
+        ]);
+        // World (0,0) is at (400,300), 300px per unit
+        expect(log[0].worldX).toBeCloseTo(0);
+        expect(log[0].worldY).toBeCloseTo(0);
+        expect(log[1].worldX).toBeCloseTo(5 / 300);
+        expect(log[4].worldX).toBeCloseTo(-350 / 300);
+        expect(log[4].worldY).toBeCloseTo(240 / 300);
+    });
+
+    it('converts from canvas pixels when the canvas is scaled (HiDPI)', () => {
+        // CSS size is half the backing size: 2 canvas px per CSS px
+        vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+            left: 0, top: 0, right: W / 2, bottom: H / 2, width: W / 2, height: H / 2, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        const log = seen('node:hover');
+        fire('pointermove', 200, 150); // CSS px: the center
+        expect([log[0].x, log[0].y]).toEqual([200, 150]);
+        expect(log[0].worldX).toBeCloseTo(0);
+    });
+
+    it('positions drags', () => {
+        const log = seen('node:dragstart', 'node:drag', 'node:dragend');
+        fire('pointerdown', 400, 300);
+        fire('pointermove', 430, 300);
+        fire('pointermove', 460, 330);
+        fire('pointerup', 460, 330);
+        expect(log.map((e) => [e.type, e.x, e.y])).toEqual([
+            ['node:dragstart', 430, 300],
+            ['node:drag', 430, 300],
+            ['node:drag', 460, 330],
+            ['node:dragend', 460, 330],
+        ]);
+        expect(log.every((e) => e.originalEvent instanceof PointerEvent)).toBe(true);
+    });
+
+    it("leaves programmatic events without a position", () => {
+        const log = seen('node:select');
+        controls.selectNodes([a]);
+        expect(log).toHaveLength(1);
+        expect(log[0].x).toBeUndefined();
+        expect(log[0].originalEvent).toBeUndefined();
+    });
+});
