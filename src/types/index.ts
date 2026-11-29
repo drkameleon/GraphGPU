@@ -403,6 +403,13 @@ export interface InteractionOptions {
 
     /** The canvas's accessible name (aria-label). Default: 'Graph' */
     ariaLabel?: string;
+
+    /**
+     * Hover through GPU picking (WebGPU): exactly what's drawn, from the
+     * GPU's positions, a frame later. 'auto' (default): while the GPU
+     * layout runs (the CPU's copy of positions lags then)
+     */
+    gpuPicking?: boolean | 'auto';
 }
 
 // -----------------------------------------------------------

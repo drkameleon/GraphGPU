@@ -111,6 +111,18 @@ describe('GLRenderer: fallback', () => {
     });
 });
 
+describe('GLRenderer: picking', () => {
+    it('falls back to the CPU picking', async () => {
+        const g = new GraphGPU({ canvas, pixelRatio: 1 });
+        const id = g.put('n', {}, { x: 0, y: 0 });
+        await g.init();
+        // The middle of the 800 × 600 canvas is world (0, 0)
+        expect(await g.pickAt(400, 300)).toEqual({ node: id });
+        expect(await g.pickAt(5, 5)).toBeNull();
+        g.destroy();
+    });
+});
+
 describe('GLRenderer: uploads', () => {
     async function ready() {
         const g = new GraphGPU({ canvas, pixelRatio: 1 });

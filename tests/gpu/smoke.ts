@@ -530,6 +530,67 @@ check('removed edge is not drawn', isBackground(gone), fmt(gone));
     graph.removeEdge(curved);
 }
 
+// GPU picking: exactly what's drawn
+{
+    device.pushErrorScope('validation');
+    const straight = graph.addEdge({ tag: 'link', source: a, target: b });
+    const back = graph.addEdge({ tag: 'link', source: b, target: a });   // curves up by 0.18
+    const loop = graph.addEdge({ tag: 'link', source: b, target: b });
+    graph.invalidateEdges();
+    renderer.renderFrame(70);
+    const at = (wx: number, wy: number) => renderer.pick(...toPixel(wx, wy));
+    const name = (hit: { type: string; slot: number } | null) => hit ? `${hit.type} ${hit.slot}` : 'nothing';
+    const hits = [
+        await at(-0.6, 0.6),          // node a
+        await at(0, 0.6),             // the straight edge
+        await at(0, 0.78),            // the curve's middle
+        await at(0, 0.69),            // between them
+        await at(0.6 + 0.0744 * Math.SQRT1_2 + 0.036 * Math.SQRT1_2, 0.6 + 0.0744 * Math.SQRT1_2 + 0.036 * Math.SQRT1_2), // the loop
+    ];
+    check('picks nodes and edges as drawn', name(hits[0]) === `node ${a}` && name(hits[1]) === `edge ${straight}` &&
+        name(hits[2]) === `edge ${back}` && hits[3] === null && name(hits[4]) === `edge ${loop}`,
+        hits.map(name).join(', '));
+    // Hidden things can't be picked
+    graph.setNodeHidden(a, true);
+    const hidden = await at(-0.6, 0.6);
+    graph.setNodeHidden(a, false);
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check("doesn't pick hidden nodes", hidden === null, name(hidden));
+    check('picking has no validation errors', err === null, err?.message);
+    for (const e of [straight, back, loop]) graph.removeEdge(e);
+}
+
+// GPU queries: bounds and box, from the GPU's positions
+{
+    device.pushErrorScope('validation');
+    const r2 = renderer as unknown as {
+        nodeBounds(): Promise<[number, number, number, number] | null>;
+        nodesInBox(a: number, b: number, c: number, d: number): Promise<number[]>;
+    };
+    const bounds = await r2.nodeBounds();
+    let cpu = [Infinity, Infinity, -Infinity, -Infinity];
+    const scale = renderer.getNodeScale() * 0.01;
+    for (let id = 0; id < graph.nodeSlots; id++) {
+        if (!graph.isNodeVisible(id)) continue;
+        const x = graph.positions[id * 2], y = graph.positions[id * 2 + 1], rr = graph.sizes[id] * scale;
+        cpu = [Math.min(cpu[0], x - rr), Math.min(cpu[1], y - rr), Math.max(cpu[2], x + rr), Math.max(cpu[3], y + rr)];
+    }
+    const same = bounds !== null && bounds.every((v, i) => Math.abs(v - cpu[i]) < 1e-5);
+    check('GPU bounds match the CPU', same, `${bounds?.map((v) => v.toFixed(3))} vs ${cpu.map((v) => v.toFixed(3))}`);
+    const box = await r2.nodesInBox(-1, 0, 0, 1);
+    const cpuBox: number[] = [];
+    for (let id = 0; id < graph.nodeSlots; id++) {
+        if (!graph.isNodeVisible(id)) continue;
+        const x = graph.positions[id * 2], y = graph.positions[id * 2 + 1];
+        if (x >= -1 && x <= 0 && y >= 0 && y <= 1) cpuBox.push(id);
+    }
+    check('GPU box query matches the CPU', box.join() === cpuBox.join() && box.length > 0, `${box} vs ${cpuBox}`);
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    check('queries have no validation errors', err === null, err?.message);
+}
+
 // Hidden nodes aren't drawn (flags buffer), and come back
 {
     device.pushErrorScope('validation');

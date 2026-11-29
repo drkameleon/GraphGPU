@@ -246,6 +246,16 @@ export class GraphGPU {
         });
         this.controls.onFit = () => void this.fitView(0.1, undefined, { animate: true });
 
+        // Hover through GPU picking: while the GPU layout runs (positions
+        // are only current on the GPU then), or always if asked
+        this.controls.asyncPick = (x, y) => this.renderer.pick(x, y);
+        this.controls.asyncBox = (x0, y0, x1, y1) => this.renderer.nodesInBox(x0, y0, x1, y1);
+        this.controls.useAsyncPick = () => {
+            const mode = options.interaction?.gpuPicking ?? 'auto';
+            if (!this.renderer.canPick || mode === false) return false;
+            return mode === true || (this.gpuLayout?.isRunning() ?? false);
+        };
+
         // The user takes the camera over: an animated move stops
         this.controls.on('canvas:pan', () => this.stopCamera());
         this.controls.on('canvas:zoom', () => this.stopCamera());
@@ -985,6 +995,13 @@ export class GraphGPU {
      *   g.fitView(0.1, g.getSelectedNodes(), { animate: true });
      */
     fitView(padding: number = 0.1, nodes?: Iterable<NodeRef>, opts?: ViewOptions): Promise<void> {
+        // While the GPU layout runs, the GPU's positions are the current ones
+        if (!nodes && this.renderer.canQuery && (this.gpuLayout?.isRunning() ?? false)) {
+            return this.renderer.nodeBounds().then((b) => {
+                if (!b) return;
+                return this.moveCamera(() => this.camera.fitBounds(b[0], b[1], b[2], b[3], padding), opts);
+            });
+        }
         let minX = Infinity, minY = Infinity;
         let maxX = -Infinity, maxY = -Infinity;
         const pos = this.graph.positions;
@@ -1294,6 +1311,30 @@ export class GraphGPU {
     screenToWorld(x: number, y: number): [number, number] {
         const k = this.canvasScale();
         return this.camera.screenToWorld(x * k, y * k);
+    }
+
+    /**
+     * What's at a point (CSS px from the canvas's top-left corner):
+     * `{ node }`, `{ edge }` or null. On WebGPU it's picked on the GPU,
+     * exactly as drawn (shapes, curves, arrowheads, widths) and from the
+     * GPU's positions; elsewhere, by the CPU picking.
+     *
+     * @example
+     *   const hit = await g.pickAt(e.offsetX, e.offsetY);
+     */
+    async pickAt(x: number, y: number): Promise<{ node: NodeId } | { edge: EdgeId } | null> {
+        const k = this.canvasScale();
+        if (this.renderer.canPick) {
+            const hit = await this.renderer.pick(x * k, y * k);
+            if (!hit) return null;
+            return hit.type === 'node'
+                ? { node: this.graph.nodeHandle(hit.slot) }
+                : { edge: this.graph.edgeHandle(hit.slot) };
+        }
+        const node = this.controls.hitTest(x * k, y * k);
+        if (node !== null) return { node: this.graph.nodeHandle(node) };
+        const edge = this.controls.hitTestEdge(x * k, y * k);
+        return edge !== null ? { edge: this.graph.edgeHandle(edge) } : null;
     }
 
     /**
