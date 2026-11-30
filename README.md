@@ -16,6 +16,7 @@
 <!--ts-->
 
 - [What does this do?](#what-does-this-do)
+- [Showcase](#showcase)
 - [How do I use it?](#how-do-i-use-it)
 - [Features](#features)
 - [API Reference](#api-reference)
@@ -36,6 +37,21 @@
 
 > [!NOTE]
 > GraphGPU draws with WebGPU where it's available (Chrome & Edge 113+, Safari 26+, Firefox 141+ on Windows), and falls back to WebGL2 everywhere else (every current browser, including where WebGPU is disabled or blocklisted: older versions, many Linux / Android setups, VMs and remote desktops, headless CI). Both draw the same; WebGL2 just has no GPU layout (`startGPULayout()` runs the CPU layout instead). `g.getBackend()` says which one is in use; `renderer: 'webgpu' | 'webgl'` forces one.
+
+### Showcase
+
+From the [demo](https://graphgpu.com): live physics, layouts, styling by tag, editing, and loading or exporting data.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/movies.png" alt="A movie graph: people, movies and countries, with edge labels"/><p align="center"><sub>Movies, people and countries, laid out by the force layout, with edge labels</sub></p></td>
+<td width="50%"><img src="docs/screenshots/communities.png" alt="Six teams as dense, colored clusters with a few links between them"/><p align="center"><sub>Communities: six teams, dense inside, a few links across</sub></p></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/org-chart.png" alt="An org chart in a radial layout, with the demo's data menu open"/><p align="center"><sub>An org chart in a radial layout, and the data menu: samples, files, export</sub></p></td>
+<td width="50%"><img src="docs/screenshots/editing.png" alt="Editing a node's properties in a dialog"/><p align="center"><sub>Editing a node's properties</sub></p></td>
+</tr>
+</table>
 
 ### How do I use it?
 
