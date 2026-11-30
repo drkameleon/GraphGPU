@@ -180,6 +180,8 @@ new GraphGPU({
 | `nodeCount` / `edgeCount` | Number of nodes / edges |
 | `setVisible(ids, bool)` / `setEdgesVisible(ids, bool)` | Hide / show nodes (with their edges) or edges, without removing them |
 | `filter(nodePredicate?, edgePredicate?)` / `showAll()` | Show only what the predicates accept / everything again |
+| `group(ids, opts?)` / `ungroup(id)` | Collapse nodes into one group node (`{ label, tag, key, properties, color, size }`), with their outside edges merged and counted (`properties.count`); expand it back |
+| `isGroup(id)` / `getGroupMembers(id)` / `getGroupOf(id)` / `isGroupEdge(id)` | Inspect groups |
 | `isVisible(id)` / `isEdgeVisible(id)` | Whether a node / edge is shown |
 
 Nodes and edges can be given an external key (e.g. their database id): `put('Person', { name: 'Alice' }, { key: 'n:42' })`, `link('n:42', 'KNOWS', 'n:77', {}, { key: 'r:9' })`. Keys are unique strings, usable anywhere an id is (`what('n:42')`, `unput('n:42')`, `selectNodes(['n:42'])`...), and reported as `key` in nodes, edges and events.
@@ -194,6 +196,13 @@ g.put('Movie', { title: 'Heat' }, { shape: 'square', icon: '🎬' });
 ```
 
 Icons and images are drawn once into a texture atlas (up to 512 different ones).
+
+Groups keep large results readable: a community, all `Movie` nodes of a director, or the "+ 1,240 more" neighbors of a big node become one node. The edges from its members to the rest of the graph are merged per end and tag, and carry how many there were. Groups can hold groups. Grouped nodes stay in the graph (ids, properties, `fetch()`), just not drawn, and `filter()` / `showAll()` leave them collapsed. `ungroup()` brings them back where they were, moved along if the group was dragged.
+
+```typescript
+const more = g.group(neighbors.slice(20), { label: `+ ${neighbors.length - 20} more` });
+g.on('node:dblclick', (e) => { if (g.isGroup(e.target.id)) g.ungroup(e.target.id); });
+```
 
 #### Save, load, import
 
