@@ -479,7 +479,7 @@ Every PR is benchmarked against its base in CI (CPU-side costs, with a fake GPU 
 
 ### Demo
 
-The `demo/` folder contains a **cinema graph** (50+ nodes, 80+ edges) built with Vue 3 + TypeScript + SCSS:
+The `demo/` folder is the site at [graphgpu.com](https://graphgpu.com) (Vue 3 + TypeScript + SCSS):
 
 ```bash
 cd demo
@@ -487,7 +487,10 @@ npm install
 npm run dev
 ```
 
-Features light/dark theme toggle, palette switching, node editing/deletion, animated physics mode, a live settings panel (node size, edge opacity, labels, all physics parameters), and a status bar with live node properties.
+It has:
+- live physics (drag a node and the graph follows), circle and grid layouts, palettes, and a light / dark theme
+- node editing and deletion, and a settings panel: node size, edge opacity, labels, FPS, and every physics parameter
+- a **Data** menu: sample graphs (movies, communities, an org chart), opening JSON / GraphML / GEXF / edge-list files, and exporting JSON, GraphML or a PNG
 
 To see how it scales on your GPU, use the **stress test** button, or open the demo with a graph size in the URL:
 
@@ -495,7 +498,7 @@ To see how it scales on your GPU, use the **stress test** button, or open the de
 ?nodes=100000&edges=300000&layout=gpu
 ```
 
-`nodes` and `edges` set the random graph's size (edges default to 3× the nodes), `layout=gpu` runs the force layout on the GPU (default: `cpu`). An FPS counter can be toggled in the settings.
+`nodes` and `edges` set the random graph's size (edges default to 3× the nodes). `layout=gpu` or `layout=cpu` forces where the force layout runs; without it, the library picks (the GPU for big graphs, where there's WebGPU).
 
 ### Architecture
 
