@@ -471,6 +471,7 @@ npm install
 npm test            # single run
 npm run test:watch  # watch mode
 npm run test:gpu    # real-GPU smoke test (needs Deno)
+npm run lint        # ESLint (CI runs it too)
 npm run test:e2e    # browser tests (npx playwright install chromium first,
                     # or PW_CHANNEL=chrome to use your installed Chrome)
 ```
