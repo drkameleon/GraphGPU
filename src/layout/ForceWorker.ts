@@ -8,6 +8,10 @@
 // it and hands it back. So the worker is idle between frames, and
 // never runs ahead of the main thread.
 //
+// Where the page can share memory (crossOriginIsolated), the
+// positions live in a SharedArrayBuffer instead: the worker moves
+// the nodes in place, and the messages only carry what changed.
+//
 // This module installs itself when loaded as a worker script
 // (the ESM build loads it directly; the standalone build loads
 // the whole bundle), and does nothing on the main thread.
@@ -21,8 +25,12 @@ export type ForceWorkerRequest =
     | { type: 'init'; options: LayoutOptions }
     | {
         type: 'frame';
-        /** Positions for the first `nodeSlots` nodes */
-        positions: ArrayBuffer;
+        /** Positions for the first `nodeSlots` nodes (transferred; not with shared memory) */
+        positions?: ArrayBuffer;
+        /** Shared memory: the positions buffer, when it's a new one */
+        shared?: SharedArrayBuffer;
+        /** Shared memory: how many node slots there are */
+        nodeSlots?: number;
         /** Node sizes, when they changed since the last frame */
         sizes?: Float32Array;
         /** Active edges as [src, tgt, ...], when they changed */
@@ -41,7 +49,8 @@ export type ForceWorkerRequest =
 /** Worker → main thread */
 export interface ForceWorkerFrame {
     type: 'frame';
-    positions: ArrayBuffer;
+    /** The positions handed back (not with shared memory: they're already there) */
+    positions?: ArrayBuffer;
     iteration: number;
     energy: number;
     finished: boolean;
@@ -66,6 +75,7 @@ export function createForceWorker(post: Post): (msg: ForceWorkerRequest) => void
         dirtyEdges: false,
     };
     let layout: ForceLayout | null = null;
+    let shared: SharedArrayBuffer | null = null;
 
     return (msg) => {
         switch (msg.type) {
@@ -74,7 +84,10 @@ export function createForceWorker(post: Post): (msg: ForceWorkerRequest) => void
                 break;
             case 'frame': {
                 if (!layout) return;
-                const positions = new Float32Array(msg.positions);
+                if (msg.shared) shared = msg.shared;
+                const positions = msg.positions
+                    ? new Float32Array(msg.positions)
+                    : new Float32Array(shared!, 0, msg.nodeSlots! * 2);
                 graph.positions = positions;
                 graph.nodeSlots = positions.length / 2;
                 if (msg.sizes) graph.sizes = msg.sizes;
@@ -86,13 +99,13 @@ export function createForceWorker(post: Post): (msg: ForceWorkerRequest) => void
                 if (msg.restart) layout.restart();
 
                 const { energy, finished } = layout.advance(msg.limit);
-                post({
-                    type: 'frame',
-                    positions: positions.buffer,
-                    iteration: layout.iterations,
-                    energy,
-                    finished,
-                }, [positions.buffer]);
+                const frame: ForceWorkerFrame = { type: 'frame', iteration: layout.iterations, energy, finished };
+                if (msg.positions) {
+                    frame.positions = msg.positions;
+                    post(frame, [msg.positions]);
+                } else {
+                    post(frame, []);
+                }
                 break;
             }
             case 'pin':

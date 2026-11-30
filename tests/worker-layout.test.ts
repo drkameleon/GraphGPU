@@ -53,7 +53,7 @@ class FakeWorker implements WorkerLike {
         if (this.terminated) return;
         const copy = structuredClone(msg, { transfer });
         this.sent.push(copy);
-        if (copy.type === 'frame') this.framePositions.push(new Float32Array(copy.positions).slice());
+        if (copy.type === 'frame' && copy.positions) this.framePositions.push(new Float32Array(copy.positions).slice());
         this.handle(copy);
     }
 
@@ -432,6 +432,79 @@ describe('WorkerForceLayout: radius scale', () => {
         pump(worker, 1);
         layout.setRadiusScale(0.2);
         expect(worker.sent.at(-1)).toEqual({ type: 'radius', scale: 0.2 });
+        layout.destroy();
+    });
+});
+
+describe('WorkerForceLayout: shared memory', () => {
+    beforeEach(() => {
+        vi.stubGlobal('crossOriginIsolated', true);
+    });
+
+    it('moves the nodes in a SharedArrayBuffer: same physics, nothing copied', () => {
+        const { g, worker, layout } = setup(50, 80, { frameBudget: Infinity });
+        const ref = randomGraph(50, 80, 7);
+        const refLayout = new ForceLayout(ref, { type: 'force', frameBudget: Infinity });
+
+        layout.start();
+        expect(layout.sharedMemory).toBe(true);
+        expect(g.positions.buffer).toBeInstanceOf(SharedArrayBuffer);
+        pump(worker, 10);
+        // (the next frame is in flight, and already shows: it moves the nodes in place)
+        for (let i = 0; i < 11; i++) refLayout.advance();
+        expect(Array.from(g.positions.subarray(0, 100))).toEqual(Array.from(ref.positions.subarray(0, 100)));
+
+        // The buffer went over once; frames carry no positions either way
+        const frames = worker.sent.filter((m) => m.type === 'frame') as Extract<ForceWorkerRequest, { type: 'frame' }>[];
+        expect(frames.filter((m) => m.shared).length).toBe(1);
+        expect(frames.every((m) => m.positions === undefined && m.nodeSlots === 50)).toBe(true);
+        layout.destroy();
+    });
+
+    it('keeps edits made while a frame was in flight', () => {
+        const { g, worker, layout } = setup();
+        layout.start();
+        // (the fake worker ran the frame already: it wrote over everything)
+        g.setNodePosition(5, 9, -9);
+        worker.deliver();
+        expect([g.positions[10], g.positions[11]]).toEqual([9, -9]);
+        // And the worker carries on from there
+        flushFrames(1);
+        worker.deliver();
+        expect(Math.abs(g.positions[10] - 9)).toBeLessThan(1);
+        layout.destroy();
+    });
+
+    it('hands the worker the new buffer when the graph grows', () => {
+        const { g, worker, layout } = setup(50, 80);
+        layout.start();
+        pump(worker, 2);
+        const before = g.positions.buffer;
+        for (let i = 0; i < 5000; i++) g.addNode({ tag: 'n' });
+        expect(g.positions.buffer).not.toBe(before);
+        expect(g.positions.buffer).toBeInstanceOf(SharedArrayBuffer);
+        pump(worker, 3);
+        const frames = worker.sent.filter((m) => m.type === 'frame') as Extract<ForceWorkerRequest, { type: 'frame' }>[];
+        expect(frames.filter((m) => m.shared).length).toBe(2);
+        expect(frames.at(-1)!.nodeSlots).toBe(5050);
+        // New nodes get moved too
+        expect(layout.isRunning()).toBe(true);
+        const seen = new Set<number>();
+        for (let i = 0; i < 4; i++) {
+            seen.add(g.positions[5049 * 2]);
+            pump(worker, 1);
+        }
+        expect(seen.size).toBeGreaterThan(1);
+        layout.destroy();
+    });
+
+    it("copies as before where the page can't share memory", () => {
+        vi.stubGlobal('crossOriginIsolated', false);
+        const { g, worker, layout } = setup();
+        layout.start();
+        pump(worker, 2);
+        expect(layout.sharedMemory).toBe(false);
+        expect(g.positions.buffer).not.toBeInstanceOf(SharedArrayBuffer);
         layout.destroy();
     });
 });
