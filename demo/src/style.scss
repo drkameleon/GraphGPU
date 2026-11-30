@@ -1,18 +1,15 @@
 // ============================================================
 // graphGPU Demo — Styles (SCSS)
-// Light theme by default, body.dark overrides
+// The graph fills the window; the controls float over it on
+// translucent panels. Light by default, body.dark overrides.
 // ============================================================
 
-// ── SCSS Variables ──
-
-$font-sans: 'Source Sans 3', 'Source Sans Pro', sans-serif;
-$font-mono: 'Fira Code', monospace;
-$toolbar-h: 42px;
-$statusbar-h: 34px;
-$radius: 6px;
-$transition-theme: 0.25s;
-
-// ── Mixins ──
+$font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+$font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', monospace;
+$gap: 14px;
+$radius: 14px;
+$radius-sm: 9px;
+$ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
 @mixin flex-center {
   display: flex;
@@ -20,64 +17,58 @@ $transition-theme: 0.25s;
   justify-content: center;
 }
 
-@mixin fixed-bar {
-  position: fixed;
-  left: 0;
-  right: 0;
-  z-index: 20;
-  background: var(--bg-darker);
-  transition: background $transition-theme, border-color $transition-theme;
-}
-
-@mixin mono-label {
-  font-family: $font-mono;
-  font-size: 10px;
+@mixin label {
+  font-size: 11px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.02em;
 }
 
 // ============================================================
-// CSS Custom Properties (light = default, dark = override)
+// Theme
 // ============================================================
 
 :root {
-  --brand: #414e74;
-  --bg: #f5f5f7;
-  --bg-darker: #eaeaee;
-  --bg-surface: #ffffff;
-  --bg-elevated: #ffffff;
-  --border: #d8d8de;
-  --border-subtle: #e2e2e8;
-  --text: #1d1d1f;
-  --text-dim: #6e6e73;
-  --text-muted: #aeaeb2;
-  --accent: #6850d8;
-  --accent-soft: rgba(104, 80, 216, 0.08);
-  --green: #34a853;
-  --red: #c0392b;
-  --shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --bg: #f4f5f7;                              // = LIGHT_BG in main.ts
+  --panel: rgba(255, 255, 255, 0.72);
+  --panel-solid: #ffffff;
+  --panel-border: rgba(15, 18, 30, 0.07);
+  --hover: rgba(15, 18, 30, 0.05);
+  --press: rgba(15, 18, 30, 0.09);
+  --text: #16171d;
+  --text-dim: #5d6070;
+  --text-muted: #9a9cab;
+  --accent: #5b4bdb;
+  --accent-soft: rgba(91, 75, 219, 0.1);
+  --accent-text: #ffffff;
+  --danger: #d6455d;
+  --track: rgba(15, 18, 30, 0.1);
+  --shadow: 0 1px 2px rgba(15, 18, 30, 0.04), 0 8px 24px rgba(15, 18, 30, 0.08);
+  --shadow-lg: 0 24px 64px rgba(15, 18, 30, 0.18);
+  --scrim: rgba(15, 18, 30, 0.18);
 }
 
 body.dark {
-  --bg: #1e1f26;
-  --bg-darker: #181920;
-  --bg-surface: #252630;
-  --bg-elevated: #2c2d3a;
-  --border: #363744;
-  --border-subtle: #2e2f3c;
-  --text: #d8d6e0;
-  --text-dim: #8a889a;
-  --text-muted: #555466;
-  --accent: #7c6ff7;
-  --accent-soft: rgba(124, 111, 247, 0.12);
-  --green: #4caf7c;
-  --red: #c0392b;
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --bg: #14151b;                              // = DARK_BG in main.ts
+  --panel: rgba(30, 32, 42, 0.72);
+  --panel-solid: #1e2029;
+  --panel-border: rgba(255, 255, 255, 0.07);
+  --hover: rgba(255, 255, 255, 0.06);
+  --press: rgba(255, 255, 255, 0.1);
+  --text: #ecebf3;
+  --text-dim: #a3a2b4;
+  --text-muted: #6b6a7e;
+  --accent: #8b7dff;
+  --accent-soft: rgba(139, 125, 255, 0.16);
+  --accent-text: #14151b;
+  --danger: #ff6b81;
+  --track: rgba(255, 255, 255, 0.12);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.55);
+  --scrim: rgba(0, 0, 0, 0.4);
 }
 
 // ============================================================
-// Reset
+// Base
 // ============================================================
 
 * {
@@ -90,324 +81,382 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: $font-sans;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
   overflow: hidden;
   height: 100vh;
   width: 100vw;
   user-select: none;
   -webkit-user-select: none;
-  transition: background $transition-theme, color $transition-theme;
+  transition: background 0.25s, color 0.25s;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+// A floating panel: translucent, blurred, softly shadowed
+.glass {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(18px) saturate(1.6);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  transition: background 0.25s, border-color 0.25s;
 }
 
 // ============================================================
-// Toolbar
-// ============================================================
-
-.toolbar {
-  @include fixed-bar;
-  top: 0;
-  height: $toolbar-h;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  padding: 0 12px;
-  gap: 2px;
-
-  .brand {
-    font-family: $font-mono;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--text);
-    letter-spacing: -0.3px;
-    margin-right: 16px;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-
-    .dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-      background: var(--brand);
-      box-shadow: 0 0 6px var(--brand);
-      animation: pulse 2s ease-in-out infinite;
-    }
-  }
-
-  .sep {
-    width: 1px;
-    height: 20px;
-    background: var(--border);
-    margin: 0 8px;
-  }
-
-  .btn {
-    font-family: $font-sans;
-    font-size: 12px;
-    font-weight: 500;
-    padding: 4px 10px;
-    border: 1px solid transparent;
-    border-radius: $radius;
-    background: transparent;
-    color: var(--text-dim);
-    cursor: pointer;
-    transition: all 0.12s;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
-
-    i { font-size: 14px; }
-
-    &:hover {
-      background: var(--bg-elevated);
-      color: var(--text);
-      border-color: var(--border);
-    }
-
-    &.active {
-      background: var(--accent-soft);
-      color: var(--accent);
-      border-color: var(--accent);
-    }
-  }
-
-  .spacer { flex: 1; }
-
-  .stats {
-    font-family: $font-mono;
-    font-size: 11px;
-    color: var(--text-muted);
-
-    b {
-      color: var(--text-dim);
-      font-weight: 500;
-    }
-  }
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 0.5; }
-  50% { opacity: 1; }
-}
-
-// ============================================================
-// Canvas Container
+// Canvas: the whole window
 // ============================================================
 
 .canvas-container {
   position: fixed;
-  top: $toolbar-h;
-  left: 0;
-  right: 0;
-  height: calc(100vh - #{$toolbar-h} - #{$statusbar-h});
+  inset: 0;
 }
 
 #graph-canvas {
   width: 100%;
   height: 100%;
-  cursor: grab;
   display: block;
+  cursor: grab;
 
   &:active { cursor: grabbing; }
 }
 
 // ============================================================
-// Context Panel (right, appears on selection)
+// Top: brand, toolbar, actions
 // ============================================================
 
-.context-panel {
+.brand {
   position: fixed;
-  top: calc(#{$toolbar-h} + 12px);
-  right: 12px;
-  z-index: 15;
+  top: $gap;
+  left: $gap;
+  z-index: 20;
+  height: 42px;
+  padding: 0 16px 0 14px;
+  border-radius: $radius;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  transition: opacity 0.2s, transform 0.2s;
+  align-items: center;
+  gap: 9px;
 
-  &.hidden {
-    opacity: 0;
-    transform: translateX(20px);
-    pointer-events: none;
+  .name {
+    font-weight: 700;
+    font-size: 14px;
+    letter-spacing: -0.02em;
+  }
+
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #8b7dff, #5b4bdb 60%, #ff6b9a);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    animation: pulse 2.4s ease-in-out infinite;
   }
 }
 
-.ctx-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  border: 2px solid var(--border);
-  background: var(--bg-surface);
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 0 0 3px var(--accent-soft); }
+  50% { box-shadow: 0 0 0 6px transparent; }
+}
+
+.toolbar,
+.actions {
+  position: fixed;
+  top: $gap;
+  z-index: 20;
+  height: 42px;
+  padding: 4px;
+  border-radius: $radius;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.toolbar {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.actions {
+  right: $gap;
+}
+
+.sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--panel-border);
+}
+
+.tb {
+  height: 32px;
+  padding: 0 11px;
+  border: none;
+  border-radius: $radius-sm;
+  background: transparent;
   color: var(--text-dim);
-  @include flex-center;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
   cursor: pointer;
-  font-size: 16px;
-  transition: all 0.15s;
-  box-shadow: var(--shadow);
+  text-decoration: none;
+  transition: background 0.15s, color 0.15s, transform 0.15s $ease;
+
+  i { font-size: 17px; }
 
   &:hover {
-    border-color: var(--text-dim);
+    background: var(--hover);
     color: var(--text);
-    background: var(--bg-elevated);
   }
 
-  &.green:hover { border-color: var(--green); color: var(--green); }
-  &.red:hover   { border-color: var(--red);   color: var(--red); }
+  &:active {
+    background: var(--press);
+    transform: scale(0.97);
+  }
+
+  &.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  &.primary {
+    background: var(--accent);
+    color: var(--accent-text);
+    padding: 0 14px 0 12px;
+
+    &:hover { filter: brightness(1.08); }
+    &.active { background: var(--accent); color: var(--accent-text); }
+  }
+
+  &.icon {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
 }
 
-.ctx-sep {
-  width: 18px;
-  height: 0;
-  border-top: 2px dotted var(--border);
-  margin: 2px auto;
+// Narrow windows: icons only
+@media (max-width: 900px) {
+  .toolbar .tb:not(.primary) span { display: none; }
+  .toolbar .tb:not(.primary) { width: 34px; padding: 0; justify-content: center; }
+  .brand .name { display: none; }
+}
+
+@media (max-width: 600px) {
+  .brand { display: none; }
+  .toolbar { left: $gap; transform: none; }
+  .toolbar .tb.primary span { display: none; }
 }
 
 // ============================================================
-// Palette Bar (left)
+// FPS (top center, under the toolbar)
+// ============================================================
+
+.fps {
+  position: fixed;
+  top: calc(#{$gap} + 52px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  padding: 5px 12px;
+  border-radius: 999px;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-family: $font-mono;
+  font-size: 11px;
+  color: var(--text-dim);
+  pointer-events: none;
+
+  b {
+    color: var(--accent);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .dim {
+    color: var(--text-muted);
+    margin-left: 6px;
+  }
+}
+
+// ============================================================
+// Palettes (left)
 // ============================================================
 
 .palette-bar {
   position: fixed;
   top: 50%;
-  left: 12px;
+  left: $gap;
   transform: translateY(-50%);
   z-index: 15;
+  padding: 8px;
+  border-radius: $radius;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 7px;
 }
 
 .palette-swatch {
   width: 18px;
   height: 18px;
-  border-radius: 4px;
-  border: 2px solid transparent;
+  border-radius: 50%;
   cursor: pointer;
-  transition: all 0.12s;
-  opacity: 0.4;
+  opacity: 0.55;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
+  transition: opacity 0.15s, transform 0.15s $ease, box-shadow 0.15s;
 
-  &:hover { opacity: 0.9; transform: scale(1.15); }
-  &.active { border-color: var(--text); opacity: 1; }
-}
-
-// ============================================================
-// Status Bar (bottom)
-// ============================================================
-
-.statusbar {
-  @include fixed-bar;
-  bottom: 0;
-  height: $statusbar-h;
-  border-top: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  padding: 0 14px;
-  font-size: 12px;
-  color: var(--text-dim);
-  gap: 6px;
-  overflow: hidden;
-
-  .tag {
-    @include mono-label;
-    padding: 1px 7px;
-    border-radius: 3px;
-    color: #fff;
-    flex-shrink: 0;
+  &:hover {
+    opacity: 1;
+    transform: scale(1.12);
   }
 
-  .props {
-    display: flex;
-    gap: 4px;
-    overflow: hidden;
-    flex: 1;
-  }
-
-  .prop {
-    display: flex;
-    gap: 3px;
-    white-space: nowrap;
-    align-items: center;
-
-    &::before {
-      content: '⁞';
-      color: var(--text-muted);
-      margin-right: 2px;
-    }
-
-    &:first-child::before { display: none; }
-
-    b { font-weight: 600; font-size: 11px; color: var(--text-dim); }
-    span { color: var(--text); }
-  }
-
-  .idle-text { color: var(--text-muted); }
-  .spacer { flex: 1; }
-
-  .badge {
-    font-family: $font-mono;
-    font-size: 10px;
-    padding: 1px 6px;
-    border-radius: 3px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    color: var(--accent);
-    flex-shrink: 0;
-  }
-
-  .github-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    text-decoration: none;
-    color: inherit; 
-    background: rgba(255, 255, 255, 0.1); // Light tint to make it look clickable
-    padding: 4px 8px;
-    border-radius: 4px;
-    transition: background 0.2s, transform 0.1s;
-
-    &:hover {
-      background: rgba(255, 255, 255, 0.2);
-      transform: translateY(-1px);
-    }
-
-    &:active {
-      transform: translateY(0);
-    }
-
-    i {
-      font-size: 1.1em;
-    }
+  &.active {
+    opacity: 1;
+    box-shadow: 0 0 0 2px var(--panel-solid), 0 0 0 4px var(--accent);
   }
 }
 
 // ============================================================
-// Legend
+// Info (bottom left): legend + status
 // ============================================================
 
-.legend {
+.info {
   position: fixed;
-  bottom: calc(#{$statusbar-h} + 10px);
-  left: 14px;
+  left: $gap;
+  bottom: $gap;
+  right: 30%;
   z-index: 15;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
   pointer-events: none;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .legend-item {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-family: $font-mono;
+  gap: 7px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-dim);
 }
 
 .legend-dot {
-  width: 7px;
-  height: 7px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
+}
+
+.status {
+  max-width: 100%;
+  min-height: 38px;
+  padding: 8px 14px;
+  border-radius: $radius;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+
+  .tag {
+    @include label;
+    flex-shrink: 0;
+    padding: 3px 8px;
+    border-radius: 6px;
+    color: #fff;
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.15);
+  }
+
+  .props {
+    display: flex;
+    gap: 14px;
+    overflow: hidden;
+  }
+
+  .prop {
+    display: flex;
+    gap: 5px;
+    white-space: nowrap;
+
+    .k { color: var(--text-muted); }
+    .v { color: var(--text); font-weight: 500; }
+  }
+
+  .idle-text {
+    color: var(--text-dim);
+
+    b {
+      color: var(--text);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .dot-sep {
+      margin: 0 6px;
+      color: var(--text-muted);
+    }
+  }
+}
+
+// ============================================================
+// Context panel (right, on selection)
+// ============================================================
+
+.context-panel {
+  position: fixed;
+  top: 50%;
+  right: $gap;
+  z-index: 15;
+  padding: 6px;
+  border-radius: $radius;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transform: translateY(-50%);
+  transition: opacity 0.2s, transform 0.25s $ease;
+
+  &.hidden {
+    opacity: 0;
+    transform: translate(16px, -50%);
+    pointer-events: none;
+  }
+}
+
+.ctx-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: $radius-sm;
+  @include flex-center;
+  color: var(--text-dim);
+  font-size: 17px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+
+  &:hover { background: var(--hover); color: var(--text); }
+  &.green:hover { color: var(--accent); background: var(--accent-soft); }
+  &.red:hover { color: var(--danger); background: rgba(214, 69, 93, 0.12); }
+}
+
+.ctx-sep {
+  height: 1px;
+  margin: 2px 6px;
+  background: var(--panel-border);
 }
 
 // ============================================================
@@ -417,34 +466,37 @@ body {
 .tooltip {
   position: fixed;
   z-index: 100;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: $radius;
-  padding: 8px 12px;
+  max-width: 260px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: var(--panel-solid);
+  border: 1px solid var(--panel-border);
+  box-shadow: var(--shadow);
   font-size: 12px;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.1s;
-  max-width: 240px;
-  box-shadow: var(--shadow);
+  transform: translateY(2px);
+  transition: opacity 0.12s, transform 0.12s;
 
-  &.visible { opacity: 1; }
+  &.visible {
+    opacity: 1;
+    transform: none;
+  }
 
   .tt-tag {
-    @include mono-label;
-    letter-spacing: 0.8px;
+    @include label;
+    text-transform: uppercase;
     margin-bottom: 2px;
   }
 
   .tt-name {
     font-weight: 600;
     font-size: 13px;
-    color: var(--text);
   }
 
   .tt-props {
     margin-top: 4px;
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--text-dim);
     line-height: 1.5;
     white-space: pre-line;
@@ -458,283 +510,289 @@ body {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.35);
   z-index: 200;
+  background: var(--scrim);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
   @include flex-center;
-
-  body.dark & { background: rgba(0, 0, 0, 0.55); }
+  animation: fade-in 0.15s ease-out;
 }
 
 .modal-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
   width: 380px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.15);
+  max-width: calc(100vw - 32px);
+  background: var(--panel-solid);
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  box-shadow: var(--shadow-lg);
   overflow: hidden;
+  animation: pop-in 0.2s $ease;
+}
 
-  body.dark & { box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5); }
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
 }
 
 .modal-head {
-  padding: 12px 16px;
-  background: var(--bg-darker);
-  border-bottom: 1px solid var(--border);
-  font-weight: 600;
-  font-size: 14px;
+  padding: 18px 20px 6px;
+  font-weight: 650;
+  font-size: 16px;
+  letter-spacing: -0.01em;
   display: flex;
   align-items: center;
   justify-content: space-between;
 
   .close {
-    background: none;
+    width: 30px;
+    height: 30px;
     border: none;
+    border-radius: 50%;
+    background: transparent;
     color: var(--text-muted);
-    font-size: 18px;
-    cursor: pointer;
-    padding: 2px;
+    font-size: 20px;
     line-height: 1;
+    cursor: pointer;
+    @include flex-center;
+    transition: background 0.15s, color 0.15s;
 
-    &:hover { color: var(--text); }
+    &:hover { background: var(--hover); color: var(--text); }
   }
 }
 
 .modal-body {
-  padding: 16px;
+  padding: 12px 20px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 
   label {
-    @include mono-label;
+    @include label;
     color: var(--text-dim);
   }
 
-  input, select {
-    font-family: $font-sans;
+  input:not([type='range']), select {
+    font: inherit;
     font-size: 13px;
-    padding: 7px 10px;
-    border: 1px solid var(--border);
-    border-radius: $radius;
-    background: var(--bg-darker);
+    padding: 9px 12px;
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    background: var(--hover);
     color: var(--text);
     outline: none;
-    transition: border-color 0.15s;
+    transition: border-color 0.15s, box-shadow 0.15s;
 
-    &:focus { border-color: var(--accent); }
+    &:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
   }
 }
 
 .confirm-text {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--text-dim);
-  line-height: 1.5;
+  line-height: 1.55;
 
   b { color: var(--text); }
 }
 
 .modal-foot {
-  padding: 10px 16px;
-  background: var(--bg-darker);
-  border-top: 1px solid var(--border);
+  padding: 4px 20px 20px;
   display: flex;
   justify-content: flex-end;
   gap: 8px;
 
   button {
-    font-family: $font-sans;
-    font-size: 12px;
-    font-weight: 500;
-    padding: 6px 16px;
-    border-radius: $radius;
+    height: 36px;
+    padding: 0 16px;
+    border: none;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
     cursor: pointer;
-    transition: all 0.12s;
+    transition: background 0.15s, filter 0.15s, transform 0.15s $ease;
+
+    &:active { transform: scale(0.97); }
   }
 }
 
 .btn-cancel {
-  background: transparent;
-  border: 1px solid var(--border);
+  background: var(--hover);
   color: var(--text-dim);
 
-  &:hover { color: var(--text); border-color: var(--text-dim); }
+  &:hover { background: var(--press); color: var(--text); }
 }
 
 .btn-save {
-  background: var(--green);
-  border: 1px solid var(--green);
-  color: #fff;
+  background: var(--accent);
+  color: var(--accent-text);
 
-  &:hover { filter: brightness(1.1); }
+  &:hover { filter: brightness(1.08); }
 }
 
 .btn-danger {
-  background: var(--red);
-  border: 1px solid var(--red);
+  background: var(--danger);
   color: #fff;
 
-  &:hover { filter: brightness(1.1); }
+  &:hover { filter: brightness(1.08); }
 }
 
 .field-row {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
 }
 
 // ============================================================
-// Settings Modal
+// Settings: a drawer on the right
 // ============================================================
 
-.settings-card {
-  width: 420px;
+.drawer-overlay {
+  justify-content: flex-end;
+  align-items: stretch;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.drawer {
+  width: 340px;
+  margin: $gap;
+  display: flex;
+  flex-direction: column;
+  animation: slide-in 0.25s $ease;
 
   .modal-body {
-    padding: 12px 16px 16px;
-    gap: 16px;
-    max-height: 70vh;
+    flex: 1;
     overflow-y: auto;
+    gap: 22px;
   }
+}
+
+@keyframes slide-in {
+  from { opacity: 0; transform: translateX(24px); }
 }
 
 .settings-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
 }
 
 .settings-section-title {
-  @include mono-label;
-  color: var(--accent);
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--border-subtle);
+  @include label;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
 }
 
 .setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
 
   label {
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 500;
-    color: var(--text-dim);
+    letter-spacing: 0;
+    color: var(--text);
     white-space: nowrap;
-    min-width: 130px;
+    min-width: 110px;
   }
 }
 
 .slider-group {
+  flex: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex: 1;
+  gap: 10px;
 
   input[type='range'] {
     flex: 1;
     height: 4px;
     -webkit-appearance: none;
     appearance: none;
-    background: var(--border);
-    border-radius: 2px;
+    background: var(--track);
+    border-radius: 999px;
     outline: none;
     cursor: pointer;
 
     &::-webkit-slider-thumb {
       -webkit-appearance: none;
-      width: 14px;
-      height: 14px;
+      width: 16px;
+      height: 16px;
       border-radius: 50%;
-      background: var(--accent);
-      border: 2px solid var(--bg-surface);
-      box-shadow: 0 0 0 1px var(--border);
-      cursor: pointer;
-      transition: transform 0.1s;
-
-      &:hover { transform: scale(1.15); }
+      background: var(--panel-solid);
+      border: 2px solid var(--accent);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+      transition: transform 0.15s $ease;
     }
 
+    &:hover::-webkit-slider-thumb,
+    &:active::-webkit-slider-thumb { transform: scale(1.15); }
+
     &::-moz-range-thumb {
-      width: 14px;
-      height: 14px;
+      width: 12px;
+      height: 12px;
       border-radius: 50%;
-      background: var(--accent);
-      border: 2px solid var(--bg-surface);
-      box-shadow: 0 0 0 1px var(--border);
-      cursor: pointer;
+      background: var(--panel-solid);
+      border: 2px solid var(--accent);
     }
   }
 }
 
 .slider-val {
-  font-family: $font-mono;
-  font-size: 11px;
-  color: var(--text-muted);
-  min-width: 38px;
+  min-width: 40px;
   text-align: right;
+  font-family: $font-mono;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .toggle-group {
-  flex: 1;
   display: flex;
+  justify-content: flex-end;
 }
 
-.toggle-btn {
-  font-family: $font-sans;
-  font-size: 11px;
-  font-weight: 500;
-  padding: 3px 14px;
-  border-radius: $radius;
-  border: 1px solid var(--border);
-  background: var(--bg-darker);
-  color: var(--text-muted);
+// iOS-style switch
+.switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border: none;
+  border-radius: 999px;
+  background: var(--track);
   cursor: pointer;
-  transition: all 0.12s;
+  transition: background 0.2s;
 
-  &:hover {
-    border-color: var(--text-dim);
-    color: var(--text-dim);
+  &::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    transition: transform 0.2s $ease;
   }
 
-  &.active {
-    background: var(--accent-soft);
-    color: var(--accent);
-    border-color: var(--accent);
-  }
-}
+  &.on {
+    background: var(--accent);
 
-// ============================================================
-// FPS Overlay
-// ============================================================
-
-.fps-overlay {
-  position: fixed;
-  top: calc(#{$toolbar-h} + 10px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 15;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: $radius;
-  padding: 6px 14px;
-  box-shadow: var(--shadow);
-  font-family: $font-mono;
-  font-size: 11px;
-  color: var(--text-dim);
-  display: flex;
-  gap: 12px;
-  pointer-events: none;
-
-  b {
-    color: var(--accent);
-    font-weight: 600;
-    font-size: 13px;
+    &::after { transform: translateX(16px); }
   }
 }
 
 // ============================================================
-// Fallback
+// Fallback (no way to draw)
 // ============================================================
 
 .fallback {
@@ -752,16 +810,16 @@ body {
   &.visible { display: flex; }
 
   h2 {
-    font-family: $font-mono;
-    font-size: 18px;
-    color: var(--red);
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
     margin-bottom: 10px;
   }
 
   p {
+    max-width: 400px;
     color: var(--text-dim);
-    max-width: 380px;
-    line-height: 1.6;
     font-size: 14px;
+    line-height: 1.6;
   }
 }

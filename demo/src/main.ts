@@ -81,8 +81,8 @@ const DEFAULT_SETTINGS: Omit<SettingsModalState, 'open'> = {
     barnesHutTheta: 0.3,
 };
 
-const LIGHT_BG: [number, number, number, number] = [0.96, 0.96, 0.965, 1];
-const DARK_BG: [number, number, number, number] = [0.118, 0.122, 0.149, 1];
+const LIGHT_BG: [number, number, number, number] = [0.957, 0.961, 0.969, 1]; // = --bg in style.scss
+const DARK_BG: [number, number, number, number] = [0.078, 0.082, 0.106, 1];  // (dark)
 
 // ── Helpers ──
 
