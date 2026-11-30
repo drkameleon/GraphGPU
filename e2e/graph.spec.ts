@@ -276,6 +276,39 @@ test.describe('layout', () => {
         expect(r + g + b, `rgb(${r},${g},${b})`).toBeGreaterThan(60);
     });
 
+    test('splits the repulsion over several workers, with the same result', async ({ page }) => {
+        test.setTimeout(60_000);
+        await open(page, '&coi=1');
+        const result = await page.evaluate(async () => {
+            const g = window.g;
+            let seed = 3;
+            const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+            const ids: number[] = [];
+            for (let i = 0; i < 8000; i++) ids.push(g.put('n', {}, { x: rnd() * 4 - 2, y: rnd() * 4 - 2 }));
+            for (let i = 1; i < ids.length; i++) g.link(ids[i], 'e', ids[Math.floor(rnd() * i)]);
+            const start = g.positions.slice();
+            const run = async (workers: number) => {
+                g.positions.set(start);
+                const t = performance.now();
+                await g.stabilize({ useWorker: true, workers, iterations: 30 });
+                const layout = (g as unknown as { layout: { helpers: unknown[]; sharedMemory: boolean } }).layout;
+                return { positions: g.positions.slice(), ms: performance.now() - t, helpers: layout.helpers.length, shared: layout.sharedMemory };
+            };
+            const one = await run(1);
+            const three = await run(3);
+            let differ = 0;
+            for (let i = 0; i < one.positions.length; i++) if (one.positions[i] !== three.positions[i]) differ++;
+            let moved = 0;
+            for (let i = 0; i < start.length; i++) if (start[i] !== one.positions[i]) moved++;
+            return { differ, moved, helpers: [one.helpers, three.helpers], shared: three.shared, ms: [Math.round(one.ms), Math.round(three.ms)] };
+        });
+        console.log(`1 worker: ${result.ms[0]} ms, 3 workers: ${result.ms[1]} ms`);
+        expect(result.shared).toBe(true);
+        expect(result.helpers).toEqual([0, 2]);
+        expect(result.moved).toBeGreaterThan(10_000);
+        expect(result.differ).toBe(0);
+    });
+
     test('runs the GPU layout and hands positions back', async ({ page, backend }) => {
         test.skip(backend === 'webgl', 'no GPU layout on WebGL2');
         await open(page);

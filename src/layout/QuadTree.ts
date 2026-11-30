@@ -70,10 +70,33 @@ export class QuadTree {
     /** Per-body mass (null: all 1) */
     private masses: Float32Array | null = null;
 
-    constructor() {
+    /** Pool and body links in SharedArrayBuffers (other workers walk the tree too) */
+    private readonly shared: boolean;
+
+    constructor(shared: boolean = false) {
+        this.shared = shared;
         this.capacity = INITIAL_POOL;
-        this.pool = new Float32Array(this.capacity * NODE_SIZE);
+        this.pool = this.floats(this.capacity * NODE_SIZE);
         this.walkStack = new Int32Array(256);
+    }
+
+    private floats(n: number): Float32Array {
+        return this.shared ? new Float32Array(new SharedArrayBuffer(n * 4)) : new Float32Array(n);
+    }
+
+    /** What another worker needs to walk this tree (shared trees only) */
+    get buffers(): { pool: Float32Array; nextBody: Int32Array; empty: boolean } {
+        return { pool: this.pool, nextBody: this.nextBody, empty: this.root === -1 };
+    }
+
+    /** A tree built elsewhere (its shared buffers), for computeForce() only */
+    static view(pool: Float32Array, nextBody: Int32Array, masses: Float32Array | null, empty: boolean): QuadTree {
+        const tree = new QuadTree();
+        tree.pool = pool;
+        tree.nextBody = nextBody;
+        tree.masses = masses;
+        tree.root = empty ? -1 : 0;
+        return tree;
     }
 
     // =========================================================
@@ -98,7 +121,7 @@ export class QuadTree {
         this.masses = masses;
 
         if (this.nextBody.length < nodeCount) {
-            this.nextBody = new Int32Array(nodeCount);
+            this.nextBody = this.shared ? new Int32Array(new SharedArrayBuffer(nodeCount * 4)) : new Int32Array(nodeCount);
         }
 
         // Find bounding box
@@ -414,7 +437,7 @@ export class QuadTree {
 
     private grow(): void {
         const newCapacity = this.capacity * 2;
-        const newPool = new Float32Array(newCapacity * NODE_SIZE);
+        const newPool = this.floats(newCapacity * NODE_SIZE);
         newPool.set(this.pool);
         this.pool = newPool;
         this.capacity = newCapacity;

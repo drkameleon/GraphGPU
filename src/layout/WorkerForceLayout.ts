@@ -128,6 +128,8 @@ export class WorkerForceLayout {
     private shared: boolean = false;
     /** Shared memory: the positions buffer the worker has */
     private sentShared: SharedArrayBuffer | null = null;
+    /** Shared memory: helper workers splitting the repulsion pass with the worker */
+    private helpers: WorkerLike[] = [];
     /** The ping-pong buffer, while it's on this side */
     private buffer: ArrayBuffer | null = null;
     /** What the worker has of the graph */
@@ -295,6 +297,7 @@ export class WorkerForceLayout {
         this.local.destroy();
         this.worker?.terminate();
         this.worker = null;
+        this.stopHelpers();
         if (this.shared) this.graph.trackPositionEdits(false);
         this.shared = false;
     }
@@ -332,7 +335,32 @@ export class WorkerForceLayout {
         });
         worker.postMessage({ type: 'init', options: this.opts });
         for (const node of this.pinned) worker.postMessage({ type: 'pin', node });
+        if (this.shared) this.startHelpers(worker, helperCount(this.opts.workers, this.graph.numNodes), fallback);
         return true;
+    }
+
+    /** Helper workers for the repulsion pass, each linked to the worker by a channel */
+    private startHelpers(worker: WorkerLike, count: number, fallback: boolean): void {
+        const ports: MessagePort[] = [];
+        for (let i = 0; i < count; i++) {
+            let helper: WorkerLike | null;
+            try {
+                helper = this.spawn(fallback);
+            } catch {
+                helper = null;
+            }
+            if (!helper) break;
+            const channel = new MessageChannel();
+            helper.postMessage({ type: 'helper', port: channel.port2 }, [channel.port2]);
+            ports.push(channel.port1);
+            this.helpers.push(helper);
+        }
+        if (ports.length > 0) worker.postMessage({ type: 'helpers', ports }, ports);
+    }
+
+    private stopHelpers(): void {
+        for (const helper of this.helpers) helper.terminate();
+        this.helpers = [];
     }
 
     /**
@@ -343,6 +371,7 @@ export class WorkerForceLayout {
         this.respawned = true;
         this.worker?.terminate();
         this.worker = null;
+        this.stopHelpers();
         // Whatever was in flight is lost with it
         const inFlight = this.pending;
         this.pending = false;
@@ -366,6 +395,7 @@ export class WorkerForceLayout {
         this.pending = false;
         this.worker?.terminate();
         this.worker = null;
+        this.stopHelpers();
         this.fallback = true;
         if (this.shared) this.graph.trackPositionEdits(false);
         this.shared = false;
@@ -519,6 +549,18 @@ export class WorkerForceLayout {
             ? { edges, weights }
             : { edges: edges.slice(0, k * 2), weights: weights.slice(0, k) };
     }
+}
+
+/**
+ * How many helper workers (besides the layout worker) for the
+ * `workers` option: 'auto' gives graphs of 20 000+ nodes one worker
+ * per spare core, up to 4 in all
+ */
+export function helperCount(workers: number | 'auto' | undefined, nodes: number): number {
+    if (typeof workers === 'number') return Math.max(0, Math.floor(workers) - 1);
+    if (nodes < 20_000) return 0;
+    const cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2;
+    return Math.max(0, Math.min(4, cores - 1) - 1);
 }
 
 /** Whether this page can share memory with workers (SharedArrayBuffer needs crossOriginIsolated) */

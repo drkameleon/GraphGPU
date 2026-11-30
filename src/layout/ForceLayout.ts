@@ -17,6 +17,7 @@
 import type { LayoutOptions } from '../types/index.js';
 import type { Graph } from '../core/Graph.js';
 import { QuadTree, coincidentDirection } from './QuadTree.js';
+import { PARALLEL_MIN_NODES, type RepulsionPool } from './ParallelRepulsion.js';
 import {
     resolveLayoutOptions, springFactor, degreeMass, baseMass,
     OVERLAP_STIFFNESS, DEFAULT_RADIUS_SCALE,
@@ -154,6 +155,8 @@ export class ForceLayout {
 
     /** Barnes-Hut quadtree — reused across ticks (no re-allocation) */
     private quadTree: QuadTree;
+    /** Helper workers sharing the repulsion pass (see ParallelRepulsion) */
+    private helpers: RepulsionPool | null = null;
 
     /** Animated mode: layout never auto-stops, physics always live */
     private animated: boolean = false;
@@ -221,6 +224,12 @@ export class ForceLayout {
     }
 
     /** Node radius per unit of size changed (e.g. a new node size) */
+    /** Share the repulsion pass with helper workers (the tree goes into shared memory) */
+    useHelpers(pool: RepulsionPool): void {
+        this.helpers = pool;
+        this.quadTree = new QuadTree(true);
+    }
+
     setRadiusScale(scale: number): void {
         this.config.radiusScale = scale;
     }
@@ -541,6 +550,8 @@ export class ForceLayout {
     ): void {
         // Rebuild quadtree (O(n), the tree object is reused)
         this.quadTree.build(pos, sizes, n, masses);
+        if (this.helpers && n >= PARALLEL_MIN_NODES &&
+            this.helpers.compute(this.quadTree, n, pos, sizes, forces, G, theta, masses)) return;
 
         for (let i = 0; i < n; i++) {
             if (sizes[i] <= 0) continue;
