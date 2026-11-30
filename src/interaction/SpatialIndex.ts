@@ -12,6 +12,7 @@
 import type { Graph } from '../core/Graph.js';
 import type { NodeId } from '../types/index.js';
 import { curveControl, loopGeometry } from '../core/EdgeCurves.js';
+import { refit } from '../utils/buffers.js';
 
 /** Upper bound on grid cells, relative to node count */
 const CELLS_PER_NODE = 2;
@@ -79,9 +80,9 @@ export class NodeGrid {
         this.minX = minX;
         this.minY = minY;
 
-        if (this.cellStart.length < cells + 1) this.cellStart = new Int32Array((cells + 1) * 2);
-        if (this.items.length < count) this.items = new Int32Array(count * 2);
-        if (this.cellOf.length < slots) this.cellOf = new Int32Array(slots * 2);
+        if (refit(this.cellStart.length, cells + 1)) this.cellStart = new Int32Array((cells + 1) * 2);
+        if (refit(this.items.length, count)) this.items = new Int32Array(count * 2);
+        if (refit(this.cellOf.length, slots)) this.cellOf = new Int32Array(slots * 2);
         const start = this.cellStart;
         const cellOf = this.cellOf;
         start.fill(0, 0, cells + 1);
@@ -216,8 +217,8 @@ export class EdgeGrid {
         const slots = graph.edgeSlots;
         const pos = graph.positions, idx = graph.edgeIndices;
         const lanes = graph.edgeLanes();
-        if (this.boxes.length < slots * 4) this.boxes = new Float64Array(slots * 8);
-        if (this.stamp.length < slots) this.stamp = new Int32Array(slots * 2);
+        if (refit(this.boxes.length, slots * 4)) this.boxes = new Float64Array(slots * 8);
+        if (refit(this.stamp.length, slots)) this.stamp = new Int32Array(slots * 2);
         const boxes = this.boxes;
 
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -264,10 +265,10 @@ export class EdgeGrid {
         this.minY = minY;
 
         const cells = cols * rows;
-        if (this.cellStart.length < cells + 1) this.cellStart = new Int32Array((cells + 1) * 2);
+        if (refit(this.cellStart.length, cells + 1)) this.cellStart = new Int32Array((cells + 1) * 2);
         const start = this.cellStart;
         start.fill(0, 0, cells + 1);
-        if (this.wide.length < slots) this.wide = new Int32Array(slots);
+        if (refit(this.wide.length, slots)) this.wide = new Int32Array(slots);
 
         const span = (e: number, visit: ((c: number) => void) | null): number => {
             const c0 = this.col(boxes[e * 4]), c1 = this.col(boxes[e * 4 + 2]);
@@ -291,7 +292,7 @@ export class EdgeGrid {
             total += n;
         }
         for (let c = 0; c < cells; c++) start[c + 1] += start[c];
-        if (this.items.length < total) this.items = new Int32Array(total * 2);
+        if (refit(this.items.length, total)) this.items = new Int32Array(total * 2);
         const fill = start.slice(0, cells);
         for (let e = 0; e < slots; e++) {
             if (Number.isNaN(boxes[e * 4]) || span(e, null) > MAX_CELLS_PER_EDGE) continue;

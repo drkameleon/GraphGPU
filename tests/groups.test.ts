@@ -146,6 +146,14 @@ describe('group / ungroup', () => {
         expect(g.ungroup(movies[2])).toEqual([]); // not a group
     });
 
+    it('saves the members, not the groups (toJSON)', () => {
+        const { movies } = cast();
+        g.setVisible(movies[2], false);
+        const before = g.toJSON();
+        g.group(movies, { label: 'Movies' });
+        expect(g.toJSON()).toEqual(before);
+    });
+
     it('starts over on clear()', () => {
         const { movies } = cast();
         g.group(movies);

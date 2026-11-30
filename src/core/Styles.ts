@@ -168,6 +168,15 @@ export class StyleEngine {
         if (slot < this.edgeExplicit.length) this.edgeExplicit[slot] &= ~bits;
     }
 
+    /** Attributes a rule set on a node (not its own: left out of exports) */
+    styledNodeBits(slot: number): number {
+        return slot < this.nodeStyled.length ? this.nodeStyled[slot] : 0;
+    }
+
+    styledEdgeBits(slot: number): number {
+        return slot < this.edgeStyled.length ? this.edgeStyled[slot] : 0;
+    }
+
     /** A slot was freed: the next node / edge in it starts unmarked */
     forget(type: 'node' | 'edge', slot: number): void {
         if (type === 'node') {

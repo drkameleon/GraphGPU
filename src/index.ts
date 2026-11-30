@@ -8,7 +8,7 @@ import type {
     GraphGPUEventType, GraphGPUEventHandler,
     CameraState, Palette, LayoutOptions, ColorInput, EdgeDash, EdgeStyle, NodeStyle, LabelOptions, ImageOptions,
 } from './types/index.js';
-import { Graph, SLOT_SPAN } from './core/Graph.js';
+import { Graph, SLOT_SPAN, HIDDEN_BY_USER } from './core/Graph.js';
 import { Renderer } from './core/Renderer.js';
 import { GLRenderer } from './core/GLRenderer.js';
 import type { BaseRenderer } from './core/BaseRenderer.js';
@@ -31,6 +31,7 @@ import {
 } from './core/Styles.js';
 import { parseColor } from './utils/color.js';
 import { Groups, type GroupOptions } from './core/Groups.js';
+import { checkGraphData, GRAPH_DATA_VERSION, type GraphData, type NodeData, type EdgeData } from './io/GraphData.js';
 import { hashPoint } from './utils/random.js';
 
 /** Default layout transition duration (applyLayout with animate: true), ms */
@@ -854,6 +855,137 @@ export class GraphGPU {
         return this.graph.getAllTags();
     }
 
+    // =========================================================
+    // Save / load
+    // =========================================================
+
+    /**
+     * The graph as plain JSON: nodes (tag, key, properties, position,
+     * their own color / size / style, pinned, hidden) and edges. What
+     * style rules or tags give isn't saved: it's given again on load.
+     * Groups aren't saved either: their members are, ungrouped.
+     * `JSON.stringify(g)` uses it too.
+     *
+     * @example
+     *   localStorage.graph = JSON.stringify(g);
+     *   g.fromJSON(JSON.parse(localStorage.graph));
+     */
+    toJSON(): GraphData {
+        const graph = this.graph;
+        const nodes: NodeData[] = [];
+        const ids = new Map<number, number>();
+        for (const slot of graph.activeNodeIds()) {
+            // Groups aren't saved: their members are, as they are
+            if (this.groups.isGroup(slot)) continue;
+            const id = nodes.length;
+            ids.set(slot, id);
+            const ruled = this.styles.styledNodeBits(slot);
+            const node: NodeData = {
+                id,
+                tag: graph.getNodeTag(slot)!,
+                x: graph.positions[slot * 2],
+                y: graph.positions[slot * 2 + 1],
+            };
+            const key = graph.getNodeKey(slot);
+            if (key !== undefined) node.key = key;
+            const properties = graph.getNodeProperties(slot);
+            if (properties && Object.keys(properties).length > 0) node.properties = { ...properties };
+            const size = graph.sizes[slot];
+            if (!(ruled & N_SIZE) && size !== graph.nodeSizeDefault) node.size = size;
+            if (!(ruled & N_COLOR) && graph.hasCustomColor(slot)) node.color = hexColor(graph.colors, slot * 4, 4);
+            const style = graph.getNodeStyle(slot);
+            if (style.shape && !(ruled & N_SHAPE)) node.shape = style.shape;
+            if (style.borderWidth !== undefined && !(ruled & N_BORDER_WIDTH)) node.borderWidth = style.borderWidth;
+            if (style.borderColor && !(ruled & N_BORDER_COLOR)) node.borderColor = hexColor(style.borderColor, 0, 4);
+            if (style.icon !== undefined && !(ruled & N_ICON)) node.icon = style.icon;
+            if (typeof style.image === 'string' && !(ruled & N_IMAGE)) node.image = style.image;
+            if (this.pins.has(slot)) node.pinned = true;
+            if (graph.isNodeHiddenBy(slot, HIDDEN_BY_USER)) node.hidden = true;
+            nodes.push(node);
+        }
+        const edges: EdgeData[] = [];
+        for (const slot of graph.activeEdgeIds()) {
+            if (this.groups.isGroupEdge(slot)) continue;
+            const ruled = this.styles.styledEdgeBits(slot);
+            const edge: EdgeData = {
+                tag: graph.getEdgeTag(slot)!,
+                source: ids.get(graph.edgeIndices[slot * 2])!,
+                target: ids.get(graph.edgeIndices[slot * 2 + 1])!,
+            };
+            const key = graph.getEdgeKey(slot);
+            if (key !== undefined) edge.key = key;
+            const weight = graph.edgeWeights[slot];
+            if (weight !== 1) edge.weight = weight;
+            const properties = graph.getEdgeProperties(slot);
+            if (properties && Object.keys(properties).length > 0) edge.properties = { ...properties };
+            if (!(ruled & E_COLOR) && graph.hasCustomEdgeColor(slot)) edge.color = hexColor(graph.edgeColors, slot * 3, 3);
+            const style = graph.getEdgeStyle(slot);
+            if (style.width !== undefined && !(ruled & E_WIDTH)) edge.width = style.width;
+            if (style.opacity !== undefined && !(ruled & E_OPACITY)) edge.opacity = style.opacity;
+            if (style.dash !== undefined && !(ruled & E_DASH)) edge.dash = style.dash;
+            if (graph.isEdgeHidden(slot)) edge.hidden = true;
+            edges.push(edge);
+        }
+        return { format: 'graphgpu', version: GRAPH_DATA_VERSION, nodes, edges };
+    }
+
+    /**
+     * Load graph data (from `toJSON()`, or an importer such as
+     * `parseGraphML()`): replaces the graph, or adds to it with
+     * `{ merge: true }`. Checked first, so bad data (duplicate ids or
+     * keys, edges to missing nodes) throws and changes nothing.
+     * Returns the new nodes' and edges' ids, in the data's order.
+     *
+     * @example
+     *   g.fromJSON(await (await fetch('/graph.json')).json());
+     *   g.fromJSON(parseGraphML(text), { merge: true });
+     */
+    fromJSON(data: GraphData, options: { merge?: boolean } = {}): { nodes: NodeId[]; edges: EdgeId[] } {
+        checkGraphData(data);
+        const graph = this.graph;
+        if (options.merge) {
+            for (const n of data.nodes) {
+                if (n.key !== undefined && graph.nodeSlotByKey(n.key) >= 0) throw new RangeError(`graphGPU: node key '${n.key}' already exists`);
+            }
+            for (const e of data.edges) {
+                if (e.key !== undefined && graph.edgeSlotByKey(e.key) >= 0) throw new RangeError(`graphGPU: edge key '${e.key}' already exists`);
+            }
+        } else {
+            this.clear();
+        }
+
+        const slots = new Map<string | number, number>();
+        const nodes: NodeId[] = new Array(data.nodes.length);
+        data.nodes.forEach((n, i) => {
+            const slot = graph.addNode({
+                tag: n.tag, key: n.key, properties: n.properties,
+                x: n.x, y: n.y, size: n.size, color: n.color,
+                shape: n.shape, borderWidth: n.borderWidth, borderColor: n.borderColor, icon: n.icon, image: n.image,
+            });
+            slots.set(n.id, slot);
+            if (n.x === undefined || n.y === undefined) this.trackFresh(slot);
+            this.styles.markNode(slot, nodeBits(n, false));
+            if (this.styles.active) this.styles.applyNode(slot);
+            if (n.pinned) this.pinNode(this.graph.nodeHandle(slot));
+            if (n.hidden) graph.setNodeHidden(slot, true);
+            nodes[i] = graph.nodeHandle(slot);
+        });
+        const edges: EdgeId[] = new Array(data.edges.length);
+        data.edges.forEach((e, i) => {
+            const slot = graph.addEdge({
+                tag: e.tag, key: e.key, properties: e.properties,
+                source: slots.get(e.source)!, target: slots.get(e.target)!, weight: e.weight,
+                width: e.width, opacity: e.opacity, dash: e.dash,
+            });
+            if (e.color !== undefined) graph.setEdgeColor(slot, parseColor(e.color));
+            this.styles.markEdge(slot, edgeBits(e, false));
+            if (this.styles.active) this.styles.applyEdge(slot);
+            if (e.hidden) graph.setEdgeHidden(slot, true);
+            edges[i] = graph.edgeHandle(slot);
+        });
+        return { nodes, edges };
+    }
+
     /**
      * Clear the entire graph.
      */
@@ -890,9 +1022,11 @@ export class GraphGPU {
         maxVelocity?: number;
         minVelocity?: number;
         maxIterations?: number;
-        // Legacy compat
+        /** @deprecated Use gravitationalConstant instead */
         repulsion?: number;
+        /** @deprecated Use springConstant instead */
         attraction?: number;
+        /** @deprecated Use centralGravity instead */
         gravity?: number;
         /** Run in a Web Worker (default: the `layout.useWorker` option, else 'auto') */
         useWorker?: boolean | 'auto';
@@ -1938,6 +2072,13 @@ export class GraphGPU {
     }
 }
 
+/** `#rrggbb`, or `#rrggbbaa` when not opaque, from 3 or 4 channels (0-1) at `at` */
+function hexColor(values: ArrayLike<number>, at: number, channels: 3 | 4): string {
+    const hex = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0');
+    const rgb = `#${hex(values[at])}${hex(values[at + 1])}${hex(values[at + 2])}`;
+    return channels === 4 && values[at + 3] < 1 ? rgb + hex(values[at + 3]) : rgb;
+}
+
 /** Style attribute bits of node changes: those set (or, with `reset`, those set to null) */
 function nodeBits(c: { color?: unknown; size?: unknown; shape?: unknown; icon?: unknown; image?: unknown; borderWidth?: unknown; borderColor?: unknown }, reset: boolean): number {
     const has = (v: unknown) => reset ? v === null : v !== undefined && v !== null;
@@ -1981,4 +2122,6 @@ export type { TagColorAssignment } from './utils/palette.js';
 export { parseColor, idealForeground, darken, lighten } from './utils/color.js';
 export type { RGBA } from './utils/color.js';
 export type { GroupOptions } from './core/Groups.js';
+export { parseEdgeList, parseGraphML, parseGEXF, toGraphML, GRAPH_DATA_VERSION } from './io/GraphData.js';
+export type { GraphData, NodeData, EdgeData, EdgeListOptions, XMLGraphOptions } from './io/GraphData.js';
 export * from './types/index.js';
