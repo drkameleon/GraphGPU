@@ -66,6 +66,30 @@ jobs:
                   node --input-type=module -e "const m = await import('./dist/index.js'); if (typeof m.GraphGPU !== 'function') process.exit(1);"
                   echo "Build output OK"
 
+    demo:
+        name: Demo build
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+
+            - name: Setup Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: npm
+                  cache-dependency-path: demo/package-lock.json
+
+            # The website builds the library from its sources: what the
+            # deploy does, on every PR
+            - name: Build the demo
+              working-directory: demo
+              run: |
+                  npm ci
+                  npm run build
+                  ls dist/assets/ForceWorker-*.js
+
     gpu:
         name: GPU smoke test
         runs-on: ubuntu-latest
