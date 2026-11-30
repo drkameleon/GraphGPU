@@ -1030,6 +1030,8 @@ export class GraphGPU {
         gravity?: number;
         /** Run in a Web Worker (default: the `layout.useWorker` option, else 'auto') */
         useWorker?: boolean | 'auto';
+        /** Workers splitting the repulsion pass, with shared memory (default: `layout.workers`, else 'auto') */
+        workers?: number | 'auto';
         /** Time budget per animation frame, in ms (default: 8) */
         frameBudget?: number;
         /** GPU or CPU (default: the `layout.engine` option, else 'auto') */

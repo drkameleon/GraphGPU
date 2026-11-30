@@ -19,6 +19,7 @@
 
 import type { LayoutOptions } from '../types/index.js';
 import { ForceLayout, type LayoutGraph } from './ForceLayout.js';
+import { RepulsionPool, runHelper } from './ParallelRepulsion.js';
 
 /** Main thread → worker */
 export type ForceWorkerRequest =
@@ -43,6 +44,10 @@ export type ForceWorkerRequest =
         limit?: number;
     }
     | { type: 'pin' | 'unpin'; node: number }
+    /** Shared memory: helper workers to split the repulsion pass with (one port each) */
+    | { type: 'helpers'; ports: MessagePort[] }
+    /** This worker is a helper: jobs come over the port */
+    | { type: 'helper'; port: MessagePort }
     | { type: 'radius'; scale: number }
     | { type: 'reset' };
 
@@ -76,11 +81,13 @@ export function createForceWorker(post: Post): (msg: ForceWorkerRequest) => void
     };
     let layout: ForceLayout | null = null;
     let shared: SharedArrayBuffer | null = null;
+    let pool: RepulsionPool | null = null;
 
     return (msg) => {
         switch (msg.type) {
             case 'init':
                 layout = new ForceLayout(graph, msg.options);
+                if (pool) layout.useHelpers(pool);
                 break;
             case 'frame': {
                 if (!layout) return;
@@ -108,6 +115,14 @@ export function createForceWorker(post: Post): (msg: ForceWorkerRequest) => void
                 }
                 break;
             }
+            case 'helpers':
+                pool?.close();
+                pool = new RepulsionPool(msg.ports);
+                layout?.useHelpers(pool);
+                break;
+            case 'helper':
+                runHelper(msg.port);
+                break;
             case 'pin':
                 layout?.pin(msg.node);
                 break;

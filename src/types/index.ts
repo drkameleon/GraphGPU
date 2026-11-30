@@ -358,6 +358,15 @@ export interface LayoutOptions {
     useWorker?: boolean | 'auto';
 
     /**
+     * CPU layout in a worker, on pages that can share memory with
+     * workers (crossOriginIsolated): how many workers split the
+     * repulsion pass (the layout worker and helpers; results are the
+     * same). 'auto' (default): for graphs of 20 000+ nodes, one per
+     * spare CPU core, up to 4; else 1. Elsewhere: always 1.
+     */
+    workers?: number | 'auto';
+
+    /**
      * CPU layout: time budget per animation frame, in ms. Up to 3
      * ticks run per frame, but no further tick starts once it would
      * go past the budget (at least one always runs). Default: 8
