@@ -13,3 +13,4 @@ bench-*.json
 bench-*.md
 playwright-report/
 test-results/
+e2e/fixture/public/

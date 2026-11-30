@@ -21,6 +21,7 @@
   ],
   "scripts": {
     "build": "tsc",
+    "bundle": "node scripts/bundle.mjs",
     "dev": "tsc --watch",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -29,12 +30,13 @@
     "bench": "tsx bench/run.ts",
     "bench:compare": "bash bench/ab.sh",
     "clean": "rm -rf dist",
-    "prepublishOnly": "npm run clean && npm run build"
+    "prepublishOnly": "npm run clean && npm run build && npm run bundle"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.1",
     "@types/node": "^24.19.4",
     "@webgpu/types": "^0.1.40",
+    "esbuild": "0.28.2",
     "happy-dom": "^21.0.4",
     "tinybench": "^6.2.5",
     "tsx": "^4.23.15",
