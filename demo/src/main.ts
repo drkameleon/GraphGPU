@@ -6,7 +6,8 @@ import { GraphGPU } from 'graphgpu';
 import type { Node, NodeId } from 'graphgpu';
 
 // ============================================================
-// Stress test config (URL: ?nodes=100000&edges=300000&layout=gpu)
+// Stress test config (URL: ?nodes=100000&edges=300000&layout=gpu|cpu;
+// without layout=, the library picks: the GPU for big graphs)
 // ============================================================
 
 const params = new URLSearchParams(window.location.search);
@@ -20,7 +21,7 @@ const STRESS_NODES = intParam('nodes', 500, 2_000_000);
 const STRESS = {
     nodes: STRESS_NODES,
     edges: intParam('edges', STRESS_NODES * 3, 10_000_000),
-    layout: params.get('layout') === 'gpu' ? 'gpu' as const : 'cpu' as const,
+    layout: params.get('layout') === 'gpu' ? 'gpu' as const : params.get('layout') === 'cpu' ? 'cpu' as const : 'auto' as const,
     fromUrl: params.has('nodes') || params.has('edges'),
 };
 
@@ -350,34 +351,53 @@ createApp({
             g.stopLayout();
             g.clear();
 
-            // Smaller nodes (and no labels) for big graphs
+            // Smaller nodes (and no labels) for big graphs, and, from
+            // 100k edges, edges drawn as density (one pass, no MSAA)
             const nodeSize = N > 5000 ? 2 : 4;
             g.setNodeSize(nodeSize);
             settingsModal.nodeSize = nodeSize;
             g.setLabelsVisible(N <= 2000 && settingsModal.showLabels);
+            g.setEdgeDensity('auto');
+
+            // Start spread out, about as far apart as the layout will put
+            // them (not all piled up in the middle: a big graph would then
+            // start as one huge blob of overlapping nodes and edges)
+            const spread = Math.sqrt(N) * 0.12;
 
             const tags = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
             const edgeTags = ['connects', 'links', 'references', 'depends'];
 
+            // (ids aren't 0..N-1 after clear(): they're never reused)
+            const ids: NodeId[] = new Array(N);
             for (let i = 0; i < N; i++) {
                 const tag = tags[i % tags.length];
-                g.put(tag, { name: `${tag}-${i}` });
+                ids[i] = g.put(tag, { name: `${tag}-${i}` }, {
+                    x: (Math.random() * 2 - 1) * spread,
+                    y: (Math.random() * 2 - 1) * spread,
+                });
             }
             for (let i = 0; i < E; i++) {
                 const src = Math.floor(Math.random() * N);
                 let tgt = Math.floor(Math.random() * N);
                 if (src === tgt) tgt = (src + 1) % N;
-                g.link(src, edgeTags[i % edgeTags.length], tgt);
+                g.link(ids[src], edgeTags[i % edgeTags.length], ids[tgt]);
             }
 
             // Light pre-stabilization for small graphs (it blocks)
-            if (layout === 'cpu' && N <= 2000) {
+            if (layout !== 'gpu' && N <= 2000) {
                 for (let i = 0; i < 50; i++) g.stepLayout(3);
             }
             g.fitView(0.15);
 
-            if (layout === 'gpu') await g.startGPULayout(getPhysicsOpts());
-            else g.startLayout(getPhysicsOpts());
+            // The library picks the engine (the GPU for big graphs), unless
+            // the URL says. barnesHutTheta is CPU-only: passing it would
+            // keep any graph on the CPU, and at 0.3 a 100k-node tick takes
+            // seconds, so big graphs get a looser one.
+            const { barnesHutTheta, ...physics } = getPhysicsOpts();
+            const theta = N > 20_000 ? Math.max(barnesHutTheta, 0.8) : barnesHutTheta;
+            if (layout === 'gpu') await g.startGPULayout(physics);
+            else if (layout === 'cpu') g.startLayout({ ...physics, barnesHutTheta: theta });
+            else g.startLayout(N > 5000 ? physics : { ...physics, barnesHutTheta: theta });
             layoutRunning.value = true;
             setTimeout(() => g!.fitView(0.15), 500);
             setTimeout(() => g!.fitView(0.15), 2000);
@@ -411,6 +431,7 @@ createApp({
 
             const ok = await g.init();
             if (!ok) { fallback.classList.add('visible'); return; }
+            (window as any).g = g; // for poking at it from the console
 
             // ── Tag colors ──
             const graph = g.getGraph();
@@ -494,8 +515,6 @@ createApp({
 
             window.addEventListener('resize', () => g!.resize());
 
-            // Console access
-            (window as any).g = g;
         }
 
         return {
