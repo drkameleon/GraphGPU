@@ -540,6 +540,9 @@ export abstract class BaseRenderer {
             // Far too big (the graph was cleared or mostly removed): smaller buffers
             this.reallocNodeBuffers(slots * 2);
             if (this.nodeFlags.length > this.gpuNodeCapacity) this.nodeFlags = this.nodeFlags.slice(0, this.gpuNodeCapacity);
+            // Per-frame grids (sized by what's in view, so only ever grown): start over
+            this.gridStart = new Int32Array(0);
+            this.gridItems = new Int32Array(0);
             all = true;
         }
         // What doesn't fit the device isn't drawn
@@ -1923,7 +1926,7 @@ export abstract class BaseRenderer {
         const cellCount = cols * rows;
 
         // Two passes (count, then fill) into flat arrays
-        if (refit(this.gridStart.length, cellCount + 1)) this.gridStart = new Int32Array((cellCount + 1) * 2);
+        if (this.gridStart.length < cellCount + 1) this.gridStart = new Int32Array((cellCount + 1) * 2);
         const start = this.gridStart;
         start.fill(0, 0, cellCount + 1);
 
@@ -1947,7 +1950,7 @@ export abstract class BaseRenderer {
         }
         for (let c = 0; c < cellCount; c++) start[c + 1] += start[c];
 
-        if (refit(this.gridItems.length, total)) this.gridItems = new Int32Array(total * 2);
+        if (this.gridItems.length < total) this.gridItems = new Int32Array(total * 2);
         const items = this.gridItems;
         const fill = start.slice(0, cellCount);
         for (let i = 0; i < n; i++) {
