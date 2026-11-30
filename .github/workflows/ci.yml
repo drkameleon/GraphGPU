@@ -51,6 +51,10 @@ jobs:
             - name: Build
               run: npm run build
 
+            # Every public type documented (warnings fail it)
+            - name: API docs
+              run: npm run docs
+
             - name: Verify dist output
               run: |
                   test -f dist/index.js || { echo "dist/index.js not found"; exit 1; }
