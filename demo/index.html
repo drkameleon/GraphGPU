@@ -49,18 +49,33 @@
 </head>
 <body>
   <div id="app">
-    <!-- BRAND (top left) -->
+    <!-- BRAND (top left): mini logo, name, source -->
     <div class="brand glass">
-      <span class="dot"></span>
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <line x1="17.02" y1="6.94" x2="2.64" y2="6.97" class="e-dim"/>
+        <line x1="17.02" y1="6.94" x2="29.3" y2="19.54" class="e-dim"/>
+        <line x1="17.02" y1="6.94" x2="6.43" y2="23.64" class="e"/>
+        <line x1="17.02" y1="6.94" x2="25" y2="25.34" class="e"/>
+        <circle cx="2.64" cy="6.97" r="2" class="n-dim"/>
+        <circle cx="29.3" cy="19.54" r="2" class="n-dim"/>
+        <circle cx="17.02" cy="6.94" r="3.6" class="n"/>
+        <circle cx="6.43" cy="23.64" r="3.3" class="n-ring"/>
+        <circle cx="25" cy="25.34" r="2.8" class="n"/>
+      </svg>
       <span class="name">GraphGPU</span>
+      <span class="brand-sep"></span>
+      <a class="tb icon small" href="https://github.com/drkameleon/GraphGPU" target="_blank" rel="noopener" title="Source code on GitHub">
+        <i class="ph-github-logo"></i>
+      </a>
     </div>
 
     <!-- TOOLBAR (top center) -->
     <div class="toolbar glass">
-      <button class="tb primary" :class="{ active: layoutRunning }" @click="toggleLayout"
-              :title="layoutRunning ? 'Pause the layout' : 'Run the layout'">
-        <i :class="layoutRunning ? 'ph-pause-fill' : 'ph-play-fill'"></i>
-        <span>{{ layoutRunning ? 'Pause' : 'Layout' }}</span>
+      <button class="tb physics" :class="{ on: physicsOn }" @click="togglePhysics" role="switch" :aria-checked="physicsOn"
+              :title="physicsOn ? 'Physics on: drag a node and the graph follows. Click to freeze it' : 'Physics off: nodes stay where they are. Click to bring the graph to life'">
+        <i class="ph-atom"></i>
+        <span>Physics</span>
+        <span class="mini-switch"></span>
       </button>
       <div class="sep"></div>
       <button class="tb" @click="fitView" title="Fit the graph in view"><i class="ph-corners-out"></i><span>Fit</span></button>
@@ -68,25 +83,41 @@
       <div class="sep"></div>
       <button class="tb" @click="arrange('circular')" title="Circular layout"><i class="ph-circle-dashed"></i><span>Circle</span></button>
       <button class="tb" @click="arrange('grid')" title="Grid layout"><i class="ph-squares-four"></i><span>Grid</span></button>
-      <button class="tb" :class="{ active: animatedEnabled }" @click="toggleAnimated" title="Live physics: drag nodes around">
-        <i class="ph-atom"></i><span>Live</span>
-      </button>
       <div class="sep"></div>
       <button class="tb" @click="stressTest" title="Load a big random graph"><i class="ph-lightning"></i><span>Stress test</span></button>
     </div>
 
     <!-- ACTIONS (top right) -->
     <div class="actions glass">
+      <div class="data-menu">
+        <button class="tb" :class="{ active: dataMenu }" @click="dataMenu = !dataMenu" title="Load or export data">
+          <i class="ph-database"></i><span>Data</span><i class="ph-caret-down caret"></i>
+        </button>
+        <div class="menu glass" v-if="dataMenu">
+          <div class="menu-title">Samples</div>
+          <button class="menu-item" @click="loadSample('movies')"><i class="ph-film-strip"></i>Movies<span class="hint">52 nodes</span></button>
+          <button class="menu-item" @click="loadSample('communities')"><i class="ph-users-three"></i>Communities<span class="hint">360 nodes</span></button>
+          <button class="menu-item" @click="loadSample('org')"><i class="ph-tree-structure"></i>Org chart<span class="hint">126 nodes</span></button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" @click="openFile" title="JSON, GraphML, GEXF or an edge list"><i class="ph-folder-open"></i>Open file…<span class="hint">JSON, GraphML…</span></button>
+          <div class="menu-sep"></div>
+          <div class="menu-title">Export</div>
+          <button class="menu-item" @click="exportAs('json')"><i class="ph-brackets-curly"></i>JSON</button>
+          <button class="menu-item" @click="exportAs('graphml')"><i class="ph-code"></i>GraphML</button>
+          <button class="menu-item" @click="exportAs('png')"><i class="ph-image"></i>Image<span class="hint">PNG, 2×</span></button>
+        </div>
+      </div>
+      <div class="sep"></div>
       <button class="tb icon" @click="toggleDarkMode" :title="darkMode ? 'Light mode' : 'Dark mode'">
         <i :class="darkMode ? 'ph-sun' : 'ph-moon'"></i>
       </button>
       <button class="tb icon" @click="settingsModal.open = true" title="Settings">
         <i class="ph-sliders-horizontal"></i>
       </button>
-      <a class="tb icon" href="https://github.com/drkameleon/GraphGPU" target="_blank" rel="noopener" title="Source code on GitHub">
-        <i class="ph-github-logo"></i>
-      </a>
     </div>
+
+    <!-- TOAST -->
+    <div class="toast glass" :class="{ visible: toast }">{{ toast }}</div>
 
     <!-- FPS -->
     <div class="fps glass" v-if="settingsModal.showFps">

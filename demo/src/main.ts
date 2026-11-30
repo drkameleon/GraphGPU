@@ -2,8 +2,8 @@
 // graphGPU Demo — Vue 3 + TypeScript
 // ============================================================
 
-import { GraphGPU } from 'graphgpu';
-import type { Node, NodeId } from 'graphgpu';
+import { GraphGPU, parseGraphML, parseGEXF, parseEdgeList, toGraphML } from 'graphgpu';
+import type { Node, NodeId, GraphData } from 'graphgpu';
 
 // ============================================================
 // Stress test config (URL: ?nodes=100000&edges=300000&layout=gpu|cpu;
@@ -62,12 +62,7 @@ interface SettingsModalState {
 
 // ── Constants ──
 
-const NODE_TYPE_TAGS = ['person', 'movie', 'country', 'book'] as const;
 const PALETTE_NAMES = ['default', 'vibrant', 'pastel', 'earthy', 'inferno', 'playful', 'viridis', 'rainbow'] as const;
-
-const LAYOUT_OPTS = {
-    maxIterations: 1000,
-} as const;
 
 const DEFAULT_SETTINGS: Omit<SettingsModalState, 'open'> = {
     nodeSize: 8,
@@ -76,9 +71,9 @@ const DEFAULT_SETTINGS: Omit<SettingsModalState, 'open'> = {
     showFps: false,
     gravitationalConstant: -0.25,
     springLength: 0.2,
-    springConstant: 0.06,
-    centralGravity: 0.012,
-    damping: 0.18,
+    springConstant: 0.07,
+    centralGravity: 0.01,
+    damping: 0.14,
     barnesHutTheta: 0.3,
 };
 
@@ -103,8 +98,8 @@ createApp({
 
         // State
         const darkMode = ref(false);
-        const layoutRunning = ref(true);
-        const animatedEnabled = ref(false);
+        /** Live physics: the layout keeps running, so dragging a node pulls the rest along */
+        const physicsOn = ref(true);
         const activePalette = ref('vibrant');
         const nodeCount = ref(0);
         const edgeCount = ref(0);
@@ -149,12 +144,12 @@ createApp({
         function refreshLegend(): void {
             if (!g) return;
             const items: LegendItem[] = [];
+            const nodeTags = new Set(g.tags());
             for (const [tag, { bg }] of g.getTagColors()) {
                 const hex = rgbaToHex(bg);
                 tagColorCache[tag] = hex;
-                if ((NODE_TYPE_TAGS as readonly string[]).includes(tag)) {
-                    items.push({ tag, color: hex });
-                }
+                // The node tags of what's loaded (not edge tags), a handful at most
+                if (nodeTags.has(tag) && items.length < 10) items.push({ tag, color: hex });
             }
             legendItems.value = items;
         }
@@ -177,15 +172,23 @@ createApp({
 
         // ── Layout / View ──
 
-        function toggleLayout(): void {
+        function startPhysics(): void {
             if (!g) return;
-            if (layoutRunning.value) {
-                g.stopLayout();
-                layoutRunning.value = false;
-            } else {
-                g.startLayout(LAYOUT_OPTS);
-                layoutRunning.value = true;
-            }
+            g.startLayout(getPhysicsOpts());
+            g.setAnimated(true);
+            physicsOn.value = true;
+        }
+
+        function stopPhysics(): void {
+            if (!g) return;
+            g.setAnimated(false);
+            g.stopLayout();
+            physicsOn.value = false;
+        }
+
+        function togglePhysics(): void {
+            if (physicsOn.value) stopPhysics();
+            else startPhysics();
         }
 
         function fitView(): void {
@@ -194,28 +197,22 @@ createApp({
 
         function arrange(type: 'circular' | 'grid'): void {
             if (!g) return;
+            stopPhysics();
             g.applyLayout(type);
-            layoutRunning.value = false;
             g.fitView(0.15);
         }
 
         function resetGraph(): void {
             if (!g) return;
-            if (layoutRunning.value) g.stopLayout();
+            stopPhysics();
             g.resetPositions();
             // Pre-stabilize offscreen
             for (let i = 0; i < 300; i++) {
                 g.stepLayout(3);
             }
             g.fitView(0.15);
-            g.startLayout(LAYOUT_OPTS);
-            layoutRunning.value = true;
+            startPhysics();
             setTimeout(() => g!.fitView(0.15), 800);
-        }
-
-        function toggleAnimated(): void {
-            animatedEnabled.value = !animatedEnabled.value;
-            g?.setAnimated(animatedEnabled.value);
         }
 
         // ── Theme ──
@@ -278,6 +275,10 @@ createApp({
                 centralGravity: settingsModal.centralGravity,
                 damping: settingsModal.damping,
                 barnesHutTheta: settingsModal.barnesHutTheta,
+                // Snappier than the library's defaults (0.35, 0.06): bigger
+                // steps, faster nodes, for a quick, springy drag
+                timestep: 0.45,
+                maxVelocity: 0.1,
                 maxIterations: 1000,
             };
         }
@@ -298,10 +299,7 @@ createApp({
             // Physics — restart layout with new params
             if (['gravitationalConstant', 'springLength', 'springConstant',
                  'centralGravity', 'damping', 'barnesHutTheta'].includes(key)) {
-                if (layoutRunning.value) {
-                    g.stopLayout();
-                    g.startLayout(getPhysicsOpts());
-                }
+                if (physicsOn.value) startPhysics();
             }
         }
 
@@ -335,9 +333,85 @@ createApp({
                 clearInterval(fpsInterval);
                 fpsInterval = null;
             }
-            if (layoutRunning.value) {
-                g.stopLayout();
-                g.startLayout(getPhysicsOpts());
+            if (physicsOn.value) startPhysics();
+        }
+
+        // ── Data: samples, files, export ──
+
+        const dataMenu = ref(false);
+        const toast = ref('');
+        let toastTimer = 0;
+
+        function notify(message: string): void {
+            toast.value = message;
+            clearTimeout(toastTimer);
+            toastTimer = window.setTimeout(() => { toast.value = ''; }, 3500);
+        }
+
+        /** Lay out what was just loaded: physics for a graph without positions */
+        function settle(positioned: boolean): void {
+            if (!g) return;
+            if (!positioned) {
+                // Offscreen first (small graphs), so it doesn't start as a blob
+                if (g.nodeCount <= 2000) for (let i = 0; i < 300; i++) g.stepLayout(3);
+                startPhysics();
+            }
+            g.fitView(0.15);
+            setTimeout(() => g!.fitView(0.15), 800);
+            updateCounts();
+            refreshLegend();
+        }
+
+        function loadSample(name: 'movies' | 'communities' | 'org'): void {
+            if (!g) return;
+            dataMenu.value = false;
+            stopPhysics();
+            g.clear();
+            if (name === 'movies') {
+                populateGraph(g);
+                settle(false);
+            } else if (name === 'communities') {
+                populateCommunities(g);
+                settle(false);
+            } else {
+                populateOrgChart(g);
+                g.applyLayout('radial');
+                settle(true);
+            }
+        }
+
+        function openFile(): void {
+            dataMenu.value = false;
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.json,.graphml,.xml,.gexf,.csv,.tsv,.txt';
+            input.onchange = async () => {
+                const file = input.files?.[0];
+                if (!file || !g) return;
+                try {
+                    const text = await file.text();
+                    const data = parseAny(file.name, text);
+                    stopPhysics();
+                    g.fromJSON(data);
+                    settle(data.nodes.length > 0 && data.nodes.every((n) => n.x !== undefined && n.y !== undefined));
+                    notify(`Loaded ${file.name}: ${data.nodes.length} nodes, ${data.edges.length} edges`);
+                } catch (err) {
+                    notify(`Couldn't load ${file.name}: ${(err as Error).message.replace(/^graphGPU: /, '')}`);
+                }
+            };
+            input.click();
+        }
+
+        async function exportAs(format: 'json' | 'graphml' | 'png'): Promise<void> {
+            if (!g) return;
+            dataMenu.value = false;
+            if (format === 'png') {
+                const blob = await g.toImage({ scale: 2 });
+                download(blob, 'graph.png');
+            } else if (format === 'json') {
+                download(new Blob([JSON.stringify(g.toJSON(), null, 2)], { type: 'application/json' }), 'graph.json');
+            } else {
+                download(new Blob([toGraphML(g.toJSON())], { type: 'application/xml' }), 'graph.graphml');
             }
         }
 
@@ -348,7 +422,8 @@ createApp({
             if (!g) return;
             const { nodes: N, edges: E, layout } = STRESS;
 
-            g.stopLayout();
+            // A one-shot layout (live physics on a huge graph would never rest)
+            stopPhysics();
             g.clear();
 
             // Smaller nodes (and no labels) for big graphs, and, from
@@ -398,7 +473,7 @@ createApp({
             if (layout === 'gpu') await g.startGPULayout(physics);
             else if (layout === 'cpu') g.startLayout({ ...physics, barnesHutTheta: theta });
             else g.startLayout(N > 5000 ? physics : { ...physics, barnesHutTheta: theta });
-            layoutRunning.value = true;
+            // (a one-shot layout, not live: the button follows it, see bindEvents)
             setTimeout(() => g!.fitView(0.15), 500);
             setTimeout(() => g!.fitView(0.15), 2000);
 
@@ -447,29 +522,25 @@ createApp({
                 return;
             }
 
-            // ── Populate ──
+            // ── Populate, settle offscreen, then live physics ──
             populateGraph(g);
+            settle(false);
 
-            // ── Pre-stabilize layout (run offscreen before showing) ──
-            // Run many iterations synchronously so the graph is settled
-            // before the user sees anything.
-            for (let i = 0; i < 300; i++) {
-                g.stepLayout(3);
-            }
-            g.fitView(0.15);
-
-            // Now start the live layout for final settling
-            g.startLayout(LAYOUT_OPTS);
-            // Fit again shortly after for any remaining drift
-            setTimeout(() => g!.fitView(0.15), 800);
-            updateCounts();
-            refreshLegend();
+            // The data menu closes on a click elsewhere, or Escape
+            document.addEventListener('click', (e) => {
+                if (!(e.target as Element).closest?.('.data-menu')) dataMenu.value = false;
+            });
+            document.addEventListener('keydown', (e) => { if (e.key === 'Escape') dataMenu.value = false; });
 
             bindEvents();
         });
 
         function bindEvents(): void {
             if (!g) return;
+
+            // The physics button follows the layout (it also stops by itself, e.g. the stress test's)
+            g.on('layout:start', () => { physicsOn.value = true; });
+            g.on('layout:stop', () => { physicsOn.value = false; });
 
             // ── Events ──
             g.on('node:hover', (e: { target: Node }) => {
@@ -518,14 +589,15 @@ createApp({
         }
 
         return {
-            darkMode, layoutRunning, animatedEnabled, activePalette,
+            darkMode, physicsOn, activePalette,
             nodeCount, edgeCount, fpsDisplay,
             selectedNode, selectedNodeColor, hoveredNode, hoveredNodeColor,
             hasSelection,
             tooltipVisible, tooltipStyle, tooltipTag, tooltipName, tooltipProps, tooltipColor,
             legendItems, paletteNames,
             editModal, deleteModal, settingsModal,
-            toggleLayout, fitView, arrange, resetGraph, toggleAnimated, toggleDarkMode,
+            togglePhysics, fitView, arrange, resetGraph, toggleDarkMode,
+            dataMenu, toast, loadSample, openFile, exportAs,
             switchPalette, getPalettePreview,
             showEditModal, saveEdit, deleteSelected, confirmDelete,
             onSettingChange, onToggleSetting, resetSettings, stressTest,
@@ -640,4 +712,76 @@ function populateGraph(g: GraphGPU): void {
     g.link(mystic, 'basedOn', mysticB);
     g.link(wach1, 'sibling', wach2);
     g.link(cruise, 'married', kidman);
+}
+
+// ============================================================
+// Data helpers
+// ============================================================
+
+/** Graph data from a file: by extension, or by a look at the content */
+function parseAny(name: string, text: string): GraphData {
+    const ext = name.toLowerCase().split('.').pop() ?? '';
+    const head = text.trimStart().slice(0, 200);
+    if (ext === 'json' || head.startsWith('{')) return JSON.parse(text) as GraphData;
+    if (ext === 'graphml' || head.includes('<graphml')) return parseGraphML(text);
+    if (ext === 'gexf' || head.includes('<gexf')) return parseGEXF(text);
+    return parseEdgeList(text);
+}
+
+function download(blob: Blob, filename: string): void {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const FIRST_NAMES = ['Ada', 'Ben', 'Chen', 'Dana', 'Eli', 'Femi', 'Gus', 'Hana', 'Ivo', 'Jade', 'Kai', 'Lea',
+    'Milo', 'Nia', 'Omar', 'Pia', 'Quin', 'Rui', 'Sana', 'Teo', 'Uma', 'Vik', 'Wren', 'Yara', 'Zoe'];
+
+/** A seeded random number generator, so the samples look the same every time */
+function seeded(seed: number): () => number {
+    return () => {
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+/** Six teams, dense inside, a few links across */
+function populateCommunities(g: GraphGPU): void {
+    const rnd = seeded(7);
+    const teams = ['design', 'research', 'sales', 'support', 'infra', 'data'];
+    const members: NodeId[][] = teams.map((team) => Array.from({ length: 60 }, (_, i) =>
+        g.put(team, { name: `${FIRST_NAMES[(i * 7 + team.length) % FIRST_NAMES.length]} ${i + 1}`, team })));
+    for (const team of members) {
+        for (let i = 1; i < team.length; i++) {
+            // Each joins someone already there, plus an extra tie now and then
+            g.link(team[i], 'works_with', team[Math.floor(rnd() * i)]);
+            if (rnd() < 0.5) g.link(team[i], 'works_with', team[Math.floor(rnd() * i)]);
+        }
+    }
+    for (let k = 0; k < 40; k++) {
+        const a = Math.floor(rnd() * teams.length);
+        const b = (a + 1 + Math.floor(rnd() * (teams.length - 1))) % teams.length;
+        g.link(members[a][Math.floor(rnd() * 60)], 'knows', members[b][Math.floor(rnd() * 60)]);
+    }
+}
+
+/** A company: CEO, 5 VPs, 4 managers each, 5 engineers per manager */
+function populateOrgChart(g: GraphGPU): void {
+    let n = 0;
+    const person = (role: string) => g.put(role, { name: `${FIRST_NAMES[n++ % FIRST_NAMES.length]} ${Math.floor(n / FIRST_NAMES.length) + 1}`, role });
+    const ceo = person('ceo');
+    for (let v = 0; v < 5; v++) {
+        const vp = person('vp');
+        g.link(ceo, 'manages', vp);
+        for (let m = 0; m < 4; m++) {
+            const manager = person('manager');
+            g.link(vp, 'manages', manager);
+            for (let e = 0; e < 5; e++) g.link(manager, 'manages', person('engineer'));
+        }
+    }
 }
