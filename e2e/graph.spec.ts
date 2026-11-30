@@ -269,3 +269,44 @@ test.describe('layout', () => {
         expect(result.pinnedStill).toBe(true);
     });
 });
+
+test.describe('import / export', () => {
+    test('reads GraphML (a real XML parser), and reads back what it writes', async ({ page }) => {
+        await open(page);
+        const result = await page.evaluate(() => {
+            const { parseGraphML, toGraphML } = window.lib;
+            const data = parseGraphML(`<?xml version="1.0"?>
+<graphml xmlns="http://graphml.graphdrawing.org/xmlns">
+  <key id="d0" for="node" attr.name="labels" attr.type="string"/>
+  <key id="d1" for="node" attr.name="name" attr.type="string"/>
+  <key id="d2" for="node" attr.name="age" attr.type="int"><default>0</default></key>
+  <key id="d3" for="edge" attr.name="label" attr.type="string"/>
+  <key id="d4" for="edge" attr.name="weight" attr.type="double"/>
+  <key id="d5" for="node" attr.name="x" attr.type="double"/>
+  <key id="d6" for="node" attr.name="y" attr.type="double"/>
+  <graph edgedefault="directed">
+    <node id="n0"><data key="d0">:Person:Actor</data><data key="d1">Al &amp; Co</data><data key="d2">41</data><data key="d5">1.5</data><data key="d6">-2</data></node>
+    <node id="n1"><data key="d0">:Movie</data><data key="d1">Heat</data></node>
+    <edge source="n0" target="n1"><data key="d3">ACTED_IN</data><data key="d4">3</data></edge>
+  </graph>
+</graphml>`);
+            const g = window.g;
+            g.link(0, 'e', 2, { note: 'a <b> & "c"', tags: ['x', 'y'] }, { weight: 4 });
+            const saved = g.toJSON();
+            const back = parseGraphML(toGraphML(saved));
+            g.fromJSON(data, { merge: true });
+            return { data, saved, back, nodes: g.nodeCount };
+        });
+        expect(result.data.nodes).toEqual([
+            { id: 'n0', tag: 'Person', x: 1.5, y: -2, properties: { name: 'Al & Co', age: 41 } },
+            { id: 'n1', tag: 'Movie', properties: { name: 'Heat', age: 0 } },
+        ]);
+        expect(result.data.edges).toEqual([{ tag: 'ACTED_IN', source: 'n0', target: 'n1', weight: 3, properties: {} }]);
+        // Round trip: tags, positions, weights, properties (objects as JSON text)
+        const same = (n: { tag: string; x?: number; y?: number }) => [n.tag, n.x, n.y];
+        expect(result.back.nodes.map(same)).toEqual(result.saved.nodes.map(same));
+        expect(result.back.edges.map((e) => [e.tag, e.weight ?? 1])).toEqual(result.saved.edges.map((e) => [e.tag, e.weight ?? 1]));
+        expect(result.back.edges.at(-1)!.properties).toEqual({ note: 'a <b> & "c"', tags: '["x","y"]' });
+        expect(result.nodes).toBe(5);
+    });
+});
