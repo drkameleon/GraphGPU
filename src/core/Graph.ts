@@ -452,6 +452,21 @@ export class Graph {
         return id;
     }
 
+    /** Whether a node's color was given (not its tag's) */
+    hasCustomColor(id: NodeId): boolean {
+        return this.customColor[id] === 1;
+    }
+
+    /** Whether an edge's color was given (not its tag's) */
+    hasCustomEdgeColor(id: EdgeId): boolean {
+        return this.edgeCustomColor[id] === 1;
+    }
+
+    /** The size nodes get when none is given */
+    get nodeSizeDefault(): number {
+        return this.defaultNodeSize;
+    }
+
     /** Batch-add nodes (minimizes overhead) */
     addNodes(inputs: NodeInput[]): NodeId[] {
         const ids: NodeId[] = new Array(inputs.length);

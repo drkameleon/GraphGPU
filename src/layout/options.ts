@@ -79,6 +79,9 @@ export function baseMass(degree: (i: number) => number, sizes: Float32Array, n: 
     return 1 + max;
 }
 
+/** Legacy names already warned about (once each) */
+const warned = new Set<string>();
+
 /**
  * Merge layout options (later sources win), skipping unset
  * (undefined) values so they never override a default, and map
@@ -100,6 +103,10 @@ export function resolveLayoutOptions<T extends object>(...sources: (object | und
         ['gravity', 'centralGravity', (v) => v],
     ];
     for (const [old, name, map] of legacy) {
+        if (old in out && !warned.has(old)) {
+            warned.add(old);
+            console.warn(`GraphGPU: the layout option '${old}' is deprecated (use '${name}'); it will be removed in 0.6.0`);
+        }
         if (typeof out[old] === 'number' && out[name] === undefined) {
             out[name] = map(out[old] as number);
         }
