@@ -29,6 +29,7 @@
     "bundle": "node scripts/bundle.mjs",
     "dev": "tsc --watch",
     "docs": "typedoc",
+    "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:gpu": "deno run --unstable-webgpu --unstable-sloppy-imports --allow-env --allow-read tests/gpu/smoke.ts",
@@ -39,15 +40,18 @@
     "prepublishOnly": "npm run clean && npm run build && npm run bundle"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
     "@playwright/test": "^1.49.1",
     "@types/node": "^24.19.4",
     "@webgpu/types": "^0.1.40",
     "esbuild": "0.28.2",
+    "eslint": "10.15.0",
     "happy-dom": "^21.0.4",
     "tinybench": "^6.2.5",
     "tsx": "^4.23.15",
     "typedoc": "0.28.20",
     "typescript": "^5.4.0",
+    "typescript-eslint": "8.72.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
   },
