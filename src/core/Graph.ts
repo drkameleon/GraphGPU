@@ -84,6 +84,10 @@ export type GraphRemovalListener = (type: 'node' | 'edge' | 'clear', id: number)
 // Graph
 // -----------------------------------------------------------
 
+/** Why a node is hidden (bits): the user hid it, or it's collapsed into a group */
+export const HIDDEN_BY_USER = 1;
+export const HIDDEN_IN_GROUP = 2;
+
 export class Graph {
     // --- Node SoA buffers ---
     positions: Float32Array;   // [x0, y0, x1, y1, ...]
@@ -446,6 +450,21 @@ export class Graph {
         this.dirtyNodes = true;
         this.dirtyNodeAttributes = true;
         return id;
+    }
+
+    /** Whether a node's color was given (not its tag's) */
+    hasCustomColor(id: NodeId): boolean {
+        return this.customColor[id] === 1;
+    }
+
+    /** Whether an edge's color was given (not its tag's) */
+    hasCustomEdgeColor(id: EdgeId): boolean {
+        return this.edgeCustomColor[id] === 1;
+    }
+
+    /** The size nodes get when none is given */
+    get nodeSizeDefault(): number {
+        return this.defaultNodeSize;
     }
 
     /** Batch-add nodes (minimizes overhead) */
@@ -930,9 +949,14 @@ export class Graph {
 
     // --- Visibility ---
 
-    /** Whether a node is hidden (it stays in the graph, but isn't drawn or picked) */
+    /** Whether a node is hidden, for any reason (it stays in the graph, but isn't drawn or picked) */
     isNodeHidden(id: NodeId): boolean {
-        return this.hiddenNodes > 0 && this.nodeHidden![id] === 1;
+        return this.hiddenNodes > 0 && this.nodeHidden![id] !== 0;
+    }
+
+    /** Whether a node is hidden for this reason (HIDDEN_BY_USER, HIDDEN_IN_GROUP) */
+    isNodeHiddenBy(id: NodeId, reason: number): boolean {
+        return this.hiddenNodes > 0 && (this.nodeHidden![id] & reason) !== 0;
     }
 
     /** Whether an edge is hidden itself (it's also not drawn if one of its nodes is) */
@@ -957,12 +981,19 @@ export class Graph {
         return this.hiddenNodes > 0 || this.hiddenEdges > 0;
     }
 
-    /** Hide or show a node (and so its edges) */
-    setNodeHidden(id: NodeId, hidden: boolean): void {
-        if (!this.isNodeActive(id) || this.isNodeHidden(id) === hidden) return;
+    /**
+     * Hide or show a node (and so its edges), for a reason: the user's
+     * (setVisible, filter), or being collapsed into a group. It's
+     * hidden while any reason holds.
+     */
+    setNodeHidden(id: NodeId, hidden: boolean, reason: number = HIDDEN_BY_USER): void {
+        if (!this.isNodeActive(id) || this.isNodeHiddenBy(id, reason) === hidden) return;
         this.nodeHidden ??= new Uint8Array(this.nodeCapacity);
-        this.nodeHidden[id] = hidden ? 1 : 0;
-        this.hiddenNodes += hidden ? 1 : -1;
+        const was = this.nodeHidden[id] !== 0;
+        this.nodeHidden[id] = hidden ? this.nodeHidden[id] | reason : this.nodeHidden[id] & ~reason;
+        const is = this.nodeHidden[id] !== 0;
+        if (was === is) return;
+        this.hiddenNodes += is ? 1 : -1;
         this.visibilityVersion++;
         // Its edges get (un)drawn
         const edges = this.adjacency()[id];

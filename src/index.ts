@@ -30,6 +30,7 @@ import {
     E_COLOR, E_WIDTH, E_OPACITY, E_DASH,
 } from './core/Styles.js';
 import { parseColor } from './utils/color.js';
+import { Groups, type GroupOptions } from './core/Groups.js';
 import { hashPoint } from './utils/random.js';
 
 /** Default layout transition duration (applyLayout with animate: true), ms */
@@ -121,6 +122,8 @@ export class GraphGPU {
     private options: GraphGPUOptions;
     /** Style rules (setStyle) */
     private styles: StyleEngine;
+    /** Nodes collapsed into group nodes */
+    private groups: Groups;
 
     constructor(options: GraphGPUOptions) {
         this.options = options;
@@ -147,6 +150,7 @@ export class GraphGPU {
                 : options.palette?.name,
         });
 
+        this.groups = new Groups(this.graph);
         this.styles = new StyleEngine(this.graph, options.nodeSize ?? 6,
             () => this.graph.tagColors.getPalette());
 
@@ -558,6 +562,7 @@ export class GraphGPU {
                     dash: opts?.dash,
                 })));
                 if (this.fresh.size > 0) this.attach(src, tgt);
+                if (this.groups.size > 0) this.groups.linked(src, tgt);
                 const edge = this.graph.edgeSlot(ids[ids.length - 1]);
                 if (opts) this.styles.markEdge(edge, edgeBits(opts, false));
                 if (this.styles.active) this.styles.applyEdge(edge);
@@ -728,6 +733,68 @@ export class GraphGPU {
         const g = this.graph;
         for (const slot of g.activeNodeIds()) g.setNodeHidden(slot, node ? !node(g.getNode(slot)!) : false);
         for (const slot of g.activeEdgeIds()) g.setEdgeHidden(slot, edge ? !edge(g.getEdge(slot)!) : false);
+    }
+
+    // =========================================================
+    // Groups
+    // =========================================================
+    // A group node stands in for the nodes collapsed into it (a
+    // community, a selection, the "+ 1,240 more" of a big node).
+    // Their edges to the rest of the graph are drawn as group edges,
+    // merged per (end, end, tag) with how many there were
+    // (properties.count). Groups can hold groups. Grouped nodes stay
+    // in the graph (ids, properties, fetch()), just not drawn, and
+    // stay out of sight through filter() / showAll().
+
+    /**
+     * Collapse nodes into a new group node; returns its id
+     *
+     * @example
+     *   const movies = g.group(g.fetch('Movie').map((n) => n.id), { label: 'Movies' });
+     *   g.ungroup(movies);
+     */
+    group(nodes: NodeRef[], options: GroupOptions = {}): NodeId {
+        const slots = nodes.map((id) => {
+            const slot = this.slotOfNode(id);
+            if (slot < 0) throw new RangeError(`graphGPU: group() node ${id} is not an existing node`);
+            return slot;
+        });
+        const slot = this.groups.create(slots, options, this.graph.nodeSizeDefault);
+        if (options.color) this.styles.markNode(slot, N_COLOR);
+        if (options.size !== undefined) this.styles.markNode(slot, N_SIZE);
+        if (this.styles.active) this.styles.applyNode(slot);
+        return this.graph.nodeHandle(slot);
+    }
+
+    /**
+     * Expand a group: its nodes come back (moved along if the group
+     * was), its node and group edges go. Returns the nodes' ids.
+     */
+    ungroup(group: NodeRef): NodeId[] {
+        const slot = this.slotOfNode(group);
+        if (slot < 0 || !this.groups.isGroup(slot)) return [];
+        return this.groups.dissolve(slot).map((s) => this.graph.nodeHandle(s));
+    }
+
+    /** Whether a node is a group */
+    isGroup(id: NodeRef): boolean {
+        return this.groups.isGroup(this.slotOfNode(id));
+    }
+
+    /** The nodes in a group (empty if it isn't one) */
+    getGroupMembers(group: NodeRef): NodeId[] {
+        return this.groups.members(this.slotOfNode(group)).map((s) => this.graph.nodeHandle(s));
+    }
+
+    /** The group a node is collapsed into, or null */
+    getGroupOf(id: NodeRef): NodeId | null {
+        const up = this.groups.groupOf(this.slotOfNode(id));
+        return up >= 0 ? this.graph.nodeHandle(up) : null;
+    }
+
+    /** Whether an edge is a group edge (drawn for edges merged into a group) */
+    isGroupEdge(id: EdgeRef): boolean {
+        return this.groups.isGroupEdge(this.slotOfEdge(id));
     }
 
     /** Show every node and edge again */
@@ -1907,4 +1974,5 @@ export { InteractionController } from './interaction/Controls.js';
 export type { StyleRules, NodeRule, EdgeRule, NumberMapping, ColorMapping, PropertyRef } from './core/Styles.js';
 export { TagColorMap, PALETTES } from './utils/palette.js';
 export { parseColor, idealForeground, darken, lighten } from './utils/color.js';
+export type { GroupOptions } from './core/Groups.js';
 export * from './types/index.js';
