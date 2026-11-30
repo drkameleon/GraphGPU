@@ -4,14 +4,24 @@
 // A known scene for the browser tests: three nodes with fixed
 // positions and colors, two edges, no layout. Exposes the
 // instance and an event log on window.
+//
+// ?build=<file>: the library from that bundle in dist instead of
+// the sources (served from public/bundle, see e2e/bundles.ts):
+// an IIFE through a script tag, an ES module through import()
 // ============================================================
 
-import { GraphGPU } from '../../src/index';
+import type { GraphGPU as GraphGPUClass } from '../../src/index';
+import * as sources from '../../src/index';
+
+type GraphGPU = GraphGPUClass;
+type Library = typeof sources;
 
 declare global {
     interface Window {
         g: GraphGPU;
         ready: Promise<boolean>;
+        /** The standalone (IIFE) bundle's global */
+        GraphGPU?: Library;
         unavailable: boolean;
         events: { type: string; id?: number }[];
         /** Screen (CSS px) position of a node */
@@ -20,12 +30,37 @@ declare global {
 }
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
+const params = new URLSearchParams(location.search);
+
+/** The library: the sources, or a bundle */
+async function load(build: string | null): Promise<Library> {
+    if (!build) return sources;
+    const url = `/bundle/${build}`;
+    if (build.includes('esm')) {
+        // Out of Vite's sight: it would rewrite the URL (?import), and public files can't be imported that way
+        const importModule = new Function('url', 'return import(url)') as (url: string) => Promise<Library>;
+        return importModule(url);
+    }
+    await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = url;
+        script.onload = resolve;
+        script.onerror = () => reject(new Error(`${url} didn't load`));
+        document.head.appendChild(script);
+    });
+    return window.GraphGPU!;
+}
+
+// Set right away: the tests wait on it
+let loaded!: (ok: Promise<boolean>) => void;
+window.ready = new Promise<boolean>((resolve) => { loaded = resolve; });
+const { GraphGPU } = await load(params.get('build'));
 
 window.unavailable = false;
 window.events = [];
 
 // ?renderer=webgl: the WebGL2 backend (the same tests run on both)
-const backend = new URLSearchParams(location.search).get('renderer') as 'webgpu' | 'webgl' | null;
+const backend = params.get('renderer') as 'webgpu' | 'webgl' | null;
 
 const g = new GraphGPU({
     canvas,
@@ -57,4 +92,4 @@ window.toScreen = (id: number) => {
     const [x, y] = camera.worldToScreen(g.positions[id * 2], g.positions[id * 2 + 1]);
     return [rect.left + x, rect.top + y];
 };
-window.ready = g.init();
+loaded(g.init());

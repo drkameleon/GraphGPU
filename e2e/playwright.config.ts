@@ -33,8 +33,10 @@ const webgpuArgs = [
         : []),
 ];
 
-export default defineConfig<{ backend: 'webgpu' | 'webgl' }>({
+export default defineConfig<{ backend: 'webgpu' | 'webgl'; build: string | null }>({
     testDir: '.',
+    // The bundles the 'min' / 'esm' projects run on
+    globalSetup: './bundles.ts',
     outputDir: 'test-results',
     timeout: 30_000,
     retries: process.env.CI ? 1 : 0,
@@ -57,6 +59,18 @@ export default defineConfig<{ backend: 'webgpu' | 'webgl' }>({
             name: 'webgl',
             testMatch: /graph\.spec/,
             use: { browserName: 'chromium', channel, headless: !process.env.E2E_HEADED, launchOptions: { args: webgpuArgs }, backend: 'webgl' },
+        },
+        {
+            // The same tests on the minified bundles: the standalone
+            // script (IIFE, its layout worker included) and the ES module
+            name: 'min',
+            testMatch: /graph\.spec/,
+            use: { browserName: 'chromium', channel, headless: !process.env.E2E_HEADED, launchOptions: { args: webgpuArgs }, build: 'graphgpu.standalone.min.js' },
+        },
+        {
+            name: 'esm-min',
+            testMatch: /graph\.spec/,
+            use: { browserName: 'chromium', channel, headless: !process.env.E2E_HEADED, launchOptions: { args: webgpuArgs }, build: 'graphgpu.esm.min.js' },
         },
         {
             name: 'no-webgpu',

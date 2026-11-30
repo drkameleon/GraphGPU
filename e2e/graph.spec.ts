@@ -4,18 +4,24 @@
 
 import { test as base, expect, type Page } from '@playwright/test';
 
-/** The backend under test: the 'webgl' project runs these tests on WebGL2 */
-const test = base.extend<{ backend: 'webgpu' | 'webgl' }>({
+/**
+ * The backend under test (the 'webgl' project runs these tests on
+ * WebGL2), and the library: the sources, or a bundle in dist (the
+ * 'min' / 'esm-min' projects)
+ */
+const test = base.extend<{ backend: 'webgpu' | 'webgl'; build: string | null }>({
     backend: ['webgpu', { option: true }],
+    build: [null, { option: true }],
 });
 
 let backend: 'webgpu' | 'webgl' = 'webgpu';
-test.beforeEach(({ backend: b }) => { backend = b; });
+let build: string | null = null;
+test.beforeEach(({ backend: b, build: file }) => { backend = b; build = file; });
 
 /** Open the fixture and wait for the first frame */
 async function open(page: Page): Promise<void> {
     if (process.env.E2E_DEBUG) page.on('console', m => console.log(`[browser] ${m.type()}: ${m.text()}`));
-    await page.goto(`/?renderer=${backend}`);
+    await page.goto(`/?renderer=${backend}${build ? `&build=${build}` : ''}`);
     if (process.env.E2E_DEBUG) {
         console.log(await page.evaluate(async () => {
             const a = await navigator.gpu?.requestAdapter();
@@ -78,6 +84,17 @@ const LABEL_CLEAR = 25;
 const nodeAt = (page: Page, id: number) => page.evaluate((id) => window.toScreen(id), id);
 
 test.describe('rendering', () => {
+    test('runs the library under test (the sources, or the bundle)', async ({ page }) => {
+        await open(page);
+        const loaded = await page.evaluate(() => ({
+            bundles: performance.getEntriesByType('resource').map((e) => new URL(e.name).pathname).filter((p) => p.startsWith('/bundle/')),
+            global: typeof window.GraphGPU,
+        }));
+        expect(loaded.bundles).toEqual(build ? [`/bundle/${build}`] : []);
+        // Only the standalone script sets a global
+        expect(loaded.global).toBe(build?.includes('standalone') ? 'object' : 'undefined');
+    });
+
     test('draws nodes in their colors on the right spots', async ({ page }) => {
         await open(page);
         const [rx, ry] = await nodeAt(page, 0);
