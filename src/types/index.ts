@@ -373,7 +373,7 @@ export interface LayoutOptions {
      */
     frameBudget?: number;
 
-    // ── Legacy (mapped internally) ──
+    // ── Legacy (mapped, with a warning; removed in 0.6.0) ──
     /** @deprecated Use gravitationalConstant instead */
     repulsion?: number;
     /** @deprecated Use springConstant instead */
