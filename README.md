@@ -71,6 +71,8 @@ setTimeout(() => g.fitView(), 2000);
 >     const g = new GraphGPU.GraphGPU({ canvas: '#my-canvas' });
 > </script>
 > ```
+>
+> `graphgpu.esm.js` / `graphgpu.esm.min.js` are the same as a single ES module: `import { GraphGPU } from './graphgpu.esm.min.js'`.
 
 ### Features
 
