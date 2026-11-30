@@ -16,10 +16,13 @@ All notable changes to graphGPU. The format follows [Keep a Changelog](https://k
   - External keys for nodes and edges (`{ key: 'n:42' }`), accepted anywhere an id is (#122).
   - `update()`, `updateEdge()` and `upsert()` (#123).
   - Hiding and filtering nodes and edges (#147).
+  - Groups: `group()` / `ungroup()` collapse nodes into one node, with their edges merged and counted (#181).
+  - Save and load with `toJSON()` / `fromJSON()`; `parseGraphML()`, `parseGEXF()`, `parseEdgeList()` and `toGraphML()` (#178).
 - **Layouts.**
   - Hierarchical, tree, radial and concentric layouts (#134), and animated transitions between layouts (#135).
   - Seeded initial positions (#127). New nodes are placed next to their neighbors (#130).
   - Async `stabilize()` (#129), and a per-frame time budget for the CPU layout (#128).
+  - On cross-origin isolated pages, the layout worker moves the nodes in shared memory (#182), and big graphs split the repulsion over several workers (`workers`, #183).
   - Edge weights act on spring strength (#131), plus degree-based node mass (#132) and overlap prevention (#133).
   - Pins that survive layout restarts (#124) and that the GPU layout respects (#125).
   - Barnes-Hut repulsion in the GPU layout (#166). Graphs of 5000+ nodes run on the GPU layout by default (`layout.engine`, #167).
@@ -45,6 +48,8 @@ All notable changes to graphGPU. The format follows [Keep a Changelog](https://k
   - `dist` loads without a bundler (#172).
   - A single-file ES module bundle next to the standalone one (#173).
   - Browser tests (#126), including runs on the minified bundles.
+  - An API reference generated from the doc comments, at graphgpu.com/api (#176).
+  - `esbuild` pinned for the bundles, and ESLint in CI (#173, #175).
 
 ### Changed
 
@@ -54,6 +59,8 @@ All notable changes to graphGPU. The format follows [Keep a Changelog](https://k
 - `layout: { type }` runs that layout once the graph has nodes (#119).
 - `init()` can be called more than once; it shares the same attempt (#117).
 - An error thrown in one event handler no longer stops the others (#116).
+- `clear()` gives the memory back: the graph's arrays go back to their initial size, and the GPU buffers and scratch arrays shrink when far too big (#180).
+- `package.json`: `types` first in `exports`, and `sideEffects`, so unused parts tree-shake (#174).
 
 ### Deprecated
 
@@ -64,6 +71,8 @@ All notable changes to graphGPU. The format follows [Keep a Changelog](https://k
 - Nodes removed through `getGraph()` are forgotten by the renderer and selection (#118).
 - More CSS color formats are parsed (#120).
 - Overlay alignment (#141), render stats (#143), and loading the layout worker from pre-bundled code (#144).
+- The documented layout defaults (`gravitationalConstant`, `springLength`, `damping`...) match the real ones.
+- README: the architecture tree matches the files, and every public method and option is documented.
 
 ### Migrating from 0.4
 

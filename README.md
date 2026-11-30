@@ -83,23 +83,26 @@ setTimeout(() => g.fitView(), 2000);
 
 ### Features
 
-- **WebGPU-native rendering** — instanced draw calls, MSAA, SDF circles for nodes, anti-aliased edge quads
+- **WebGPU-native rendering** — instanced draw calls, MSAA, SDF circles for nodes, anti-aliased edge quads, all data pulled from storage buffers; a **WebGL2 fallback** where there's no WebGPU
 - **Render on demand** — frames are only drawn when something changes: an idle graph costs nothing
 - **GPU culling** — on big graphs, a compute pass keeps just what's on screen (in order, so nothing flickers) and the draws only cover that: zoomed into a corner of a huge graph, the cost follows what you see
 - **Edge density** — optionally (`edgeDensity`), edges add up per pixel and are tone-mapped instead of drawn over each other, so a zoomed-out hairball keeps its structure instead of filling in
 - **Physics** — gravitational repulsion, Hooke spring edges, central gravity, viscous damping
 - **Dual layout engines** — CPU force layout with Barnes-Hut O(n log n) repulsion (optionally in a Web Worker, off the main thread), GPU compute shaders for large graphs (Barnes-Hut too, writing straight into the render buffers, no per-frame copies); `startLayout()` picks the GPU for 5000+ nodes when WebGPU is there (`layout.engine`)
 - **Multigraphs** — parallel edges (either direction) curve apart, self-loops loop next to their node; picking and edge labels follow the curves
-- **Static layouts** — circular and grid arrangements, grouped by tag and spaced by node size
+- **Static and structured layouts** — circular, grid, hierarchical, tree, radial and concentric, with animated transitions between layouts
 - **Animated mode** — live physics simulation with interactive drag (pinned nodes, elastic rebalancing)
 - **8 built-in palettes** — `default`, `vibrant`, `pastel`, `earthy`, `inferno`, `playful`, `viridis`, `rainbow`
-- **Full interactivity** — pan, zoom, drag, node & edge selection, multi-select, box selection, hover (mouse, touch & pen), node & edge events, spatially indexed picking
+- **Full interactivity** — pan, zoom, drag, node & edge selection, multi-select, box selection, hover (mouse, touch & pen), node & edge events, keyboard navigation; picking on the GPU, exactly as drawn
 - **Selection API** — select, deselect and read the selection from code, fit or focus the camera on it
-- **Canvas2D label overlay** — auto-sizing, truncation, contrast-adaptive text color
+- **Labels** — auto-sizing, truncation, contrast-adaptive text color, on a Canvas2D overlay or (`labels.gpu`) drawn on the GPU from a glyph atlas
+- **Styling** — per-node shapes, borders, icons and images; per-edge widths, opacity and dashes; style rules by tag, with values mapped from properties
+- **Groups** — collapse nodes into one (communities, "+ 1,240 more"), with their edges merged and counted, and expand them back
+- **Save, load, import, export** — `toJSON()` / `fromJSON()`, GraphML, GEXF and edge lists, and the view as an image (`toImage()`)
 - **Contrast-adaptive selection halos** — lighter ring on dark backgrounds, darker on light, always the node's own color
 - **Tag-based coloring** — nodes and edges auto-color by tag, palette-switchable at runtime
 - **SoA data layout** — Structure-of-Arrays for cache-friendly access on large graphs
-- **Robust** — recovers from GPU device loss, follows canvas size changes automatically, works in hidden/zero-size containers
+- **Robust** — recovers from GPU device loss, follows canvas size changes automatically, works in hidden/zero-size containers, gives memory back after big graphs are cleared
 
 ### API Reference
 
@@ -357,7 +360,6 @@ g.on('node:hover', (e) => showTooltip(e.target, e.x, e.y));
 
 `layout:start` · `layout:tick` (`{ iteration, energy }`) · `layout:stop` · `render:frame` (render stats: `fps`, `frameTime` (CPU ms), `nodeCount`, `edgeCount`, `visibleNodes` / `visibleEdges` (in view, counted on first read), `gpuTime` (ms, where the GPU supports timestamp queries))
 
-```typescript
 `error` (`{ kind, message }`): GPU validation errors, failed allocations (saying what for), a lost device that couldn't be recovered (`kind: 'device-lost'`), and graphs too big for the device (`kind: 'limit'`). Each distinct error is reported once per device.
 
 The device is created with the GPU's own buffer limits (often 2–4 GiB) rather than WebGPU's defaults (256 MiB buffers, 128 MiB storage bindings), so the renderer fits ~22M edges per 256 MiB of `maxBufferSize`. A graph that doesn't fit is drawn in part, with a `limit` error; `startGPULayout()` rejects with a `RangeError` saying what's too big.
@@ -367,6 +369,18 @@ g.on('layout:stop', () => g.fitView());
 g.on('render:frame', (e) => console.log(e.target.fps));
 g.on('error', (e) => showBanner(e.target.message));
 ```
+
+#### Lifecycle & raw data
+
+| Method | Description |
+|--------|-------------|
+| `init()` | Set up the GPU (WebGPU, else WebGL2) and start drawing; resolves false if neither is there |
+| `pause()` / `resume()` | Stop / restart the render loop |
+| `destroy()` | Free everything: GPU resources, workers, listeners, the label overlay |
+| `nodeCount` / `edgeCount` | How many nodes / edges there are |
+| `positions` / `colors` | The raw position (`[x0, y0, x1, y1, ...]`) and color buffers, indexed by slot (see `getGraph()`); call `markDirty()` after writing to them |
+| `getGraph()` | The underlying `Graph` (works with slots: `graph.nodeSlot(id)` / `graph.nodeHandle(slot)`) |
+| `getStyle()` | The current style rules |
 
 ### Physics Engine
 
@@ -394,6 +408,9 @@ g.startLayout({
     damping: 0.18,                 // velocity friction
     timestep: 0.35,                // integration step
     maxVelocity: 0.06,             // velocity clamp
+    minVelocity: 0.0005,           // settled once every node is slower than this (for 10 ticks)
+    maxIterations: 1000,           // stop after this many ticks anyway
+    radiusScale: 0.06,             // preventOverlap: node radius = size × this (set from nodeSize)
 });
 ```
 
@@ -425,9 +442,14 @@ What keeps it fast, frame after frame:
 - **Edges never get re-uploaded when nodes move**: they're a static list of endpoint ids, and the edge shader reads node positions straight from the GPU buffer the nodes are drawn from
 - **Moving nodes only uploads positions** (8 bytes per node); colors, sizes and selection only when they change
 - **The GPU layout writes into that same buffer**: no per-frame copies between GPU and CPU, and frames never wait on the GPU (the CPU copy, for picking and labels, is refreshed in the background)
-- **Labels** are culled, measured once and overlap-tested through a spatial grid, with no per-frame allocations
+- **Only what's on screen is drawn**: on big graphs a compute pass culls nodes and edges against the view (and edges under half a pixel), and the draws are indirect, so the CPU never needs the counts
+- **Picking, bounds and box selection run on the GPU** while the GPU layout runs, from the GPU's own positions: no readback for a hover
+- **Labels** are culled, measured once and overlap-tested through a spatial grid, with no per-frame allocations; with `labels.gpu` they're drawn on the GPU instead (glyph atlas, fitting in the vertex shader)
+- **Dense graphs** can draw their edges as density (`edgeDensity`): added up in one pass, in any order, and tone-mapped
 - **The CPU layout can run in a Web Worker**: the positions buffer is handed back and forth (transferred, not copied) once per frame, or, on cross-origin isolated pages, shared (the worker moves the nodes in place)
-- **Picking** goes through a spatial grid, rebuilt only when nodes change
+- **The CPU layout's repulsion can be split over several workers** on cross-origin isolated pages, with exactly the same result
+- **Picking** (elsewhere) goes through a spatial grid, rebuilt only when nodes change
+- **Memory goes back down**: `clear()` shrinks the graph's arrays, and the GPU buffers and scratch arrays follow when the graph needs a quarter of them or less
 - **Graph edits** are O(1) (removing a node: O(degree)); the adjacency index is built on demand
 
 Every PR is benchmarked against its base in CI (CPU-side costs, with a fake GPU device), and runs a smoke test on a real WebGPU implementation (shader compilation, validation, pixels, layout physics against a CPU reference). A few numbers from that CI, before → after:
@@ -463,36 +485,52 @@ To see how it scales on your GPU, use the **stress test** button, or open the de
 
 ```
 src/
-    index.ts              # Public API (GraphGPU class)
+    index.ts                  # Public API (GraphGPU class)
     core/
-        Graph.ts          # SoA graph data structure
-        Camera.ts         # 2D camera with pan/zoom/fit
-        BaseRenderer.ts   # Render loop, uploads (what & when), flags, Canvas2D labels
-        Renderer.ts       # WebGPU backend
-        GLRenderer.ts     # WebGL2 backend (fallback)
+        Graph.ts              # SoA graph data structure (typed arrays, stable ids, keys, hiding)
+        Groups.ts             # Groups: nodes collapsed into one, with merged edges
+        Styles.ts             # Style rules by tag (constants, or mapped from properties)
+        Camera.ts             # 2D camera with pan/zoom/fit
+        BaseRenderer.ts       # Render loop, uploads (what & when), flags, Canvas2D labels, image export
+        Renderer.ts           # WebGPU backend: culling, picking, GPU queries, GPU labels, edge density
+        GLRenderer.ts         # WebGL2 backend (fallback)
+        EdgeCurves.ts         # Parallel edges and self-loops (shared by shaders, picking, labels)
+        PairIndex.ts          # Which lanes are taken between each pair of nodes
+        IconAtlas.ts          # Node icons and images, drawn once into a texture atlas
+        GlyphAtlas.ts         # Signed distance field glyphs for GPU labels
+        limits.ts             # The device's limits (asked for, and checked against)
     shaders/
-        index.ts          # WGSL vertex/fragment/compute shaders
-        gl.ts             # GLSL ES 3.00 shaders (WebGL2)
+        index.ts              # WGSL: nodes, edges, labels, culling, queries, layout compute
+        gl.ts                 # GLSL ES 3.00 shaders (WebGL2)
     interaction/
-        Controls.ts       # Pointer input: pan, zoom, pinch, drag, picking, events
-        SpatialIndex.ts   # Uniform grid for node picking
+        Controls.ts           # Pointer & keyboard input: pan, zoom, pinch, drag, selection, events
+        SpatialIndex.ts       # Uniform grids for node and edge picking (CPU)
     layout/
-        ForceLayout.ts    # CPU force-directed layout (Barnes-Hut)
-        WorkerForceLayout.ts # The CPU layout in a Web Worker (main thread side)
-        ForceWorker.ts    # ...and the worker side
-        GPUForceLayout.ts # GPU compute force layout (2 passes per step, shared buffers)
-        QuadTree.ts       # Barnes-Hut quadtree for O(n log n) repulsion
-        StaticLayouts.ts  # Circular and grid layouts
-        options.ts        # Layout option merging (defaults, legacy names)
+        ForceLayout.ts        # CPU force-directed layout (Barnes-Hut)
+        WorkerForceLayout.ts  # The CPU layout in a Web Worker (main thread side)
+        ForceWorker.ts        # ...and the worker side
+        ParallelRepulsion.ts  # Repulsion split over helper workers (shared memory)
+        GPUForceLayout.ts     # GPU compute force layout (exact, grid or Barnes-Hut repulsion)
+        QuadTree.ts           # Barnes-Hut quadtree for O(n log n) repulsion
+        StaticLayouts.ts      # Circular and grid layouts
+        StructuredLayouts.ts  # Hierarchical, tree, radial and concentric layouts
+        options.ts            # Layout option merging (defaults, legacy names)
+    io/
+        GraphData.ts          # Save / load format, GraphML, GEXF and edge lists
     utils/
-        color.ts          # Color parsing (hex, rgb)
-        palette.ts        # 8 built-in color palettes
+        color.ts              # Color parsing (hex, rgb(), hsl(); in a browser, any CSS color) and contrast
+        palette.ts            # 8 built-in color palettes
+        buffers.ts            # Scratch buffer sizing (grow, and shrink when far too big)
+        dom.ts                # DOM helpers (overlay placement)
+        random.ts             # Seeded randomness (same graph, same picture)
     types/
-        index.ts          # TypeScript type definitions
-tests/                    # Unit tests (vitest, happy-dom, fake GPU device / WebGL2 context)
-    gpu/smoke.ts          # Real-GPU smoke test (Deno WebGPU)
-e2e/                      # Browser tests (Playwright + Chromium, on WebGPU and on WebGL2)
-bench/                    # Benchmarks (tinybench) + base-vs-head comparison
+        index.ts              # TypeScript type definitions
+tests/                        # Unit tests (vitest, happy-dom, fake GPU device / WebGL2 context)
+    gpu/smoke.ts              # Real-GPU smoke test (Deno WebGPU)
+e2e/                          # Browser tests (Playwright + Chromium: WebGPU, WebGL2, the minified bundles)
+bench/                        # Benchmarks (tinybench) + base-vs-head comparison
+scripts/bundle.mjs            # Single-file bundles (standalone IIFE, ES module)
+demo/                         # The demo site (graphgpu.com)
 ```
 
 ### Contributing
@@ -510,6 +548,8 @@ npm test            # single run
 npm run test:watch  # watch mode
 npm run test:gpu    # real-GPU smoke test (needs Deno)
 npm run lint        # ESLint (CI runs it too)
+npm run docs        # API reference (TypeDoc) into docs/api
+npm run bundle      # single-file bundles into dist (the browser tests also run on them)
 npm run test:e2e    # browser tests (npx playwright install chromium first,
                     # or PW_CHANNEL=chrome to use your installed Chrome)
 ```
