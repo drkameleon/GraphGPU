@@ -16,7 +16,8 @@
     "./package.json": "./package.json"
   },
   "sideEffects": [
-    "./dist/layout/ForceWorker.js"
+    "./dist/layout/ForceWorker.js",
+    "./src/layout/ForceWorker.ts"
   ],
   "files": [
     "dist",
