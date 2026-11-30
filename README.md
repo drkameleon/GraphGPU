@@ -16,6 +16,7 @@
 <!--ts-->
 
 - [What does this do?](#what-does-this-do)
+- [Showcase](#showcase)
 - [How do I use it?](#how-do-i-use-it)
 - [Features](#features)
 - [API Reference](#api-reference)
@@ -36,6 +37,21 @@
 
 > [!NOTE]
 > GraphGPU draws with WebGPU where it's available (Chrome & Edge 113+, Safari 26+, Firefox 141+ on Windows), and falls back to WebGL2 everywhere else (every current browser, including where WebGPU is disabled or blocklisted: older versions, many Linux / Android setups, VMs and remote desktops, headless CI). Both draw the same; WebGL2 just has no GPU layout (`startGPULayout()` runs the CPU layout instead). `g.getBackend()` says which one is in use; `renderer: 'webgpu' | 'webgl'` forces one.
+
+### Showcase
+
+From the [demo](https://graphgpu.com): live physics, layouts, styling by tag, editing, and loading or exporting data.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/movies.png" alt="A movie graph: people, movies and countries, with edge labels"/><p align="center"><sub>Movies, people and countries, laid out by the force layout, with edge labels</sub></p></td>
+<td width="50%"><img src="docs/screenshots/communities.png" alt="Six teams as dense, colored clusters with a few links between them"/><p align="center"><sub>Communities: six teams, dense inside, a few links across</sub></p></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/org-chart.png" alt="An org chart in a radial layout, with the demo's data menu open"/><p align="center"><sub>An org chart in a radial layout, and the data menu: samples, files, export</sub></p></td>
+<td width="50%"><img src="docs/screenshots/editing.png" alt="Editing a node's properties in a dialog"/><p align="center"><sub>Editing a node's properties</sub></p></td>
+</tr>
+</table>
 
 ### How do I use it?
 
@@ -463,7 +479,7 @@ Every PR is benchmarked against its base in CI (CPU-side costs, with a fake GPU 
 
 ### Demo
 
-The `demo/` folder contains a **cinema graph** (50+ nodes, 80+ edges) built with Vue 3 + TypeScript + SCSS:
+The `demo/` folder is the site at [graphgpu.com](https://graphgpu.com) (Vue 3 + TypeScript + SCSS):
 
 ```bash
 cd demo
@@ -471,7 +487,10 @@ npm install
 npm run dev
 ```
 
-Features light/dark theme toggle, palette switching, node editing/deletion, animated physics mode, a live settings panel (node size, edge opacity, labels, all physics parameters), and a status bar with live node properties.
+It has:
+- live physics (drag a node and the graph follows), circle and grid layouts, palettes, and a light / dark theme
+- node editing and deletion, and a settings panel: node size, edge opacity, labels, FPS, and every physics parameter
+- a **Data** menu: sample graphs (movies, communities, an org chart), opening JSON / GraphML / GEXF / edge-list files, and exporting JSON, GraphML or a PNG
 
 To see how it scales on your GPU, use the **stress test** button, or open the demo with a graph size in the URL:
 
@@ -479,7 +498,7 @@ To see how it scales on your GPU, use the **stress test** button, or open the de
 ?nodes=100000&edges=300000&layout=gpu
 ```
 
-`nodes` and `edges` set the random graph's size (edges default to 3× the nodes), `layout=gpu` runs the force layout on the GPU (default: `cpu`). An FPS counter can be toggled in the settings.
+`nodes` and `edges` set the random graph's size (edges default to 3× the nodes). `layout=gpu` or `layout=cpu` forces where the force layout runs; without it, the library picks (the GPU for big graphs, where there's WebGPU).
 
 ### Architecture
 

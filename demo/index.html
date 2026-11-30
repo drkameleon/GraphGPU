@@ -33,7 +33,7 @@
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@300;400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <script src="https://unpkg.com/phosphor-icons"></script>
   <link rel="stylesheet" href="/src/style.scss">
 
@@ -49,41 +49,80 @@
 </head>
 <body>
   <div id="app">
-    <!-- TOOLBAR -->
-    <div class="toolbar" :class="{ light: !darkMode }">
-      <div class="brand"><span class="dot"></span> GraphGPU</div>
-      <div class="sep"></div>
-      <button class="btn" :class="{ active: layoutRunning }" @click="toggleLayout">
-        <i :class="layoutRunning ? 'ph-pause-bold' : 'ph-play-bold'"></i>
-        {{ layoutRunning ? 'pause' : 'layout' }}
+    <!-- BRAND (top left): mini logo, name, source -->
+    <div class="brand glass">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <line x1="17.02" y1="6.94" x2="2.64" y2="6.97" class="e-dim"/>
+        <line x1="17.02" y1="6.94" x2="29.3" y2="19.54" class="e-dim"/>
+        <line x1="17.02" y1="6.94" x2="6.43" y2="23.64" class="e"/>
+        <line x1="17.02" y1="6.94" x2="25" y2="25.34" class="e"/>
+        <circle cx="2.64" cy="6.97" r="2" class="n-dim"/>
+        <circle cx="29.3" cy="19.54" r="2" class="n-dim"/>
+        <circle cx="17.02" cy="6.94" r="3.6" class="n"/>
+        <circle cx="6.43" cy="23.64" r="3.3" class="n-ring"/>
+        <circle cx="25" cy="25.34" r="2.8" class="n"/>
+      </svg>
+      <span class="name">GraphGPU</span>
+      <span class="brand-sep"></span>
+      <a class="tb icon small" href="https://github.com/drkameleon/GraphGPU" target="_blank" rel="noopener" title="Source code on GitHub">
+        <i class="ph-github-logo"></i>
+      </a>
+    </div>
+
+    <!-- TOOLBAR (top center) -->
+    <div class="toolbar glass">
+      <button class="tb physics" :class="{ on: physicsOn }" @click="togglePhysics" role="switch" :aria-checked="physicsOn"
+              :title="physicsOn ? 'Physics on: drag a node and the graph follows. Click to freeze it' : 'Physics off: nodes stay where they are. Click to bring the graph to life'">
+        <i class="ph-atom"></i>
+        <span>Physics</span>
+        <span class="mini-switch"></span>
       </button>
-      <button class="btn" @click="fitView"><i class="ph-arrows-out-bold"></i> fit</button>
-      <button class="btn" @click="resetGraph"><i class="ph-arrow-counter-clockwise-bold"></i> reset</button>
-      <button class="btn" @click="arrange('circular')" title="circular layout"><i class="ph-circle-dashed-bold"></i> circle</button>
-      <button class="btn" @click="arrange('grid')" title="grid layout"><i class="ph-grid-four-bold"></i> grid</button>
       <div class="sep"></div>
-      <button class="btn" :class="{ active: animatedEnabled }" @click="toggleAnimated">
-        <i class="ph-atom-bold"></i> animated
-      </button>
+      <button class="tb" @click="fitView" title="Fit the graph in view"><i class="ph-corners-out"></i><span>Fit</span></button>
+      <button class="tb" @click="resetGraph" title="Start over"><i class="ph-arrow-counter-clockwise"></i><span>Reset</span></button>
       <div class="sep"></div>
-      <button class="btn" @click="toggleDarkMode">
-        <i :class="darkMode ? 'ph-sun-bold' : 'ph-moon-bold'"></i>
-        {{ darkMode ? 'light' : 'dark' }}
-      </button>
+      <button class="tb" @click="arrange('circular')" title="Circular layout"><i class="ph-circle-dashed"></i><span>Circle</span></button>
+      <button class="tb" @click="arrange('grid')" title="Grid layout"><i class="ph-squares-four"></i><span>Grid</span></button>
       <div class="sep"></div>
-      <button class="btn" @click="stressTest">
-        <i class="ph-lightning-bold"></i> stress test
+      <button class="tb" @click="stressTest" title="Load a big random graph"><i class="ph-lightning"></i><span>Stress test</span></button>
+    </div>
+
+    <!-- ACTIONS (top right) -->
+    <div class="actions glass">
+      <div class="data-menu">
+        <button class="tb" :class="{ active: dataMenu }" @click="dataMenu = !dataMenu" title="Load or export data">
+          <i class="ph-database"></i><span>Data</span><i class="ph-caret-down caret"></i>
+        </button>
+        <div class="menu glass" v-if="dataMenu">
+          <div class="menu-title">Samples</div>
+          <button class="menu-item" @click="loadSample('movies')"><i class="ph-film-strip"></i>Movies<span class="hint">52 nodes</span></button>
+          <button class="menu-item" @click="loadSample('communities')"><i class="ph-users-three"></i>Communities<span class="hint">360 nodes</span></button>
+          <button class="menu-item" @click="loadSample('org')"><i class="ph-tree-structure"></i>Org chart<span class="hint">126 nodes</span></button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" @click="openFile" title="JSON, GraphML, GEXF or an edge list"><i class="ph-folder-open"></i>Open file…<span class="hint">JSON, GraphML…</span></button>
+          <div class="menu-sep"></div>
+          <div class="menu-title">Export</div>
+          <button class="menu-item" @click="exportAs('json')"><i class="ph-brackets-curly"></i>JSON</button>
+          <button class="menu-item" @click="exportAs('graphml')"><i class="ph-code"></i>GraphML</button>
+          <button class="menu-item" @click="exportAs('png')"><i class="ph-image"></i>Image<span class="hint">PNG, 2×</span></button>
+        </div>
+      </div>
+      <div class="sep"></div>
+      <button class="tb icon" @click="toggleDarkMode" :title="darkMode ? 'Light mode' : 'Dark mode'">
+        <i :class="darkMode ? 'ph-sun' : 'ph-moon'"></i>
       </button>
-      <div class="spacer"></div>
-      <button class="btn" @click="settingsModal.open = true">
-        <i class="ph-sliders-horizontal-bold"></i> settings
+      <button class="tb icon" @click="settingsModal.open = true" title="Settings">
+        <i class="ph-sliders-horizontal"></i>
       </button>
     </div>
 
-    <!-- FPS OVERLAY -->
-    <div class="fps-overlay" v-if="settingsModal.showFps">
-      <div class="fps-line"><b>{{ fpsDisplay.fps }}</b> fps</div>
-      <div class="fps-line">{{ fpsDisplay.nodes }} nodes · {{ fpsDisplay.edges }} edges</div>
+    <!-- TOAST -->
+    <div class="toast glass" :class="{ visible: toast }">{{ toast }}</div>
+
+    <!-- FPS -->
+    <div class="fps glass" v-if="settingsModal.showFps">
+      <b>{{ fpsDisplay.fps }}</b><span>fps</span>
+      <span class="dim">{{ fpsDisplay.nodes }} nodes · {{ fpsDisplay.edges }} edges</span>
     </div>
 
     <!-- CANVAS CONTAINER (label overlay attaches here) -->
@@ -92,15 +131,15 @@
     </div>
 
     <!-- CONTEXT PANEL -->
-    <div class="context-panel" :class="{ hidden: !hasSelection }">
+    <div class="context-panel glass" :class="{ hidden: !hasSelection }">
       <div class="ctx-btn green" title="Edit node" @click="showEditModal"><i class="ph-pencil-fill"></i></div>
       <div class="ctx-btn" title="Fit to view" @click="fitView"><i class="ph-arrows-out-fill"></i></div>
       <div class="ctx-sep"></div>
       <div class="ctx-btn red" title="Delete node" @click="deleteSelected"><i class="ph-trash-fill"></i></div>
     </div>
 
-    <!-- PALETTE BAR -->
-    <div class="palette-bar">
+    <!-- PALETTES (left) -->
+    <div class="palette-bar glass">
       <div v-for="name in paletteNames" :key="name"
            class="palette-swatch"
            :class="{ active: activePalette === name }"
@@ -110,43 +149,30 @@
       </div>
     </div>
 
-    <!-- LEGEND -->
-    <div class="legend" :class="{ light: !darkMode }">
-      <div class="legend-item" v-for="item in legendItems" :key="item.tag">
-        <div class="legend-dot" :style="{ background: item.color }"></div>
-        {{ item.tag }}
+    <!-- INFO (bottom left): legend, then the hovered / selected node or the counts -->
+    <div class="info">
+      <div class="legend">
+        <div class="legend-item glass" v-for="item in legendItems" :key="item.tag">
+          <span class="legend-dot" :style="{ background: item.color }"></span>{{ item.tag }}
+        </div>
       </div>
-    </div>
-
-    <!-- STATUS BAR -->
-    <div class="statusbar" :class="{ light: !darkMode }">
-      <template v-if="selectedNode">
-        <span class="tag" :style="{ background: selectedNodeColor }">{{ selectedNode.tag }}</span>
-        <div class="props">
-          <div class="prop" v-for="(val, key) in selectedNode.properties" :key="key">
-            <b>{{ key }}:</b> <span>{{ val }}</span>
+      <div class="status glass">
+        <template v-if="selectedNode || hoveredNode">
+          <span class="tag" :style="{ background: selectedNode ? selectedNodeColor : hoveredNodeColor }">
+            {{ (selectedNode || hoveredNode).tag }}
+          </span>
+          <div class="props">
+            <div class="prop" v-for="(val, key) in (selectedNode || hoveredNode).properties" :key="key">
+              <span class="k">{{ key }}</span><span class="v">{{ val }}</span>
+            </div>
           </div>
-        </div>
-      </template>
-      <template v-else-if="hoveredNode">
-        <span class="tag" :style="{ background: hoveredNodeColor }">{{ hoveredNode.tag }}</span>
-        <div class="props">
-          <div class="prop" v-for="(val, key) in hoveredNode.properties" :key="key">
-            <b>{{ key }}:</b> <span>{{ val }}</span>
-          </div>
-        </div>
-      </template>
-      <template v-else>
-        <span class="idle-text">{{ nodeCount }} node{{ nodeCount !== 1 ? 's' : '' }} · {{ edgeCount }} edge{{ edgeCount !== 1 ? 's' : '' }}</span>
-      </template>
-      <div class="spacer"></div>
-      <a href="https://github.com/drkameleon/GraphGPU" 
-        target="_blank" 
-        rel="noopener" 
-        class="badge github-badge">
-        <i class="ph-github-logo"></i>
-        <span>Source Code</span>
-      </a>
+        </template>
+        <span v-else class="idle-text">
+          <b>{{ nodeCount }}</b> node{{ nodeCount !== 1 ? 's' : '' }}
+          <span class="dot-sep">·</span>
+          <b>{{ edgeCount }}</b> edge{{ edgeCount !== 1 ? 's' : '' }}
+        </span>
+      </div>
     </div>
 
     <!-- TOOLTIP -->
@@ -197,10 +223,10 @@
     </div>
 
     <!-- SETTINGS MODAL -->
-    <div class="modal-overlay" v-if="settingsModal.open" @click.self="settingsModal.open = false">
-      <div class="modal-card settings-card" :class="{ light: !darkMode }">
+    <div class="modal-overlay drawer-overlay" v-if="settingsModal.open" @click.self="settingsModal.open = false">
+      <div class="modal-card settings-card drawer" :class="{ light: !darkMode }">
         <div class="modal-head">
-          <span><i class="ph-sliders-horizontal-bold"></i> Settings</span>
+          <span>Settings</span>
           <button class="close" @click="settingsModal.open = false">&times;</button>
         </div>
         <div class="modal-body">
@@ -230,20 +256,16 @@
             <div class="setting-row">
               <label>Show labels</label>
               <div class="toggle-group">
-                <button class="toggle-btn" :class="{ active: settingsModal.showLabels }"
-                        @click="onToggleSetting('showLabels')">
-                  {{ settingsModal.showLabels ? 'On' : 'Off' }}
-                </button>
+                <button class="switch" :class="{ on: settingsModal.showLabels }" role="switch"
+                        :aria-checked="settingsModal.showLabels" @click="onToggleSetting('showLabels')"></button>
               </div>
             </div>
 
             <div class="setting-row">
               <label>Show FPS</label>
               <div class="toggle-group">
-                <button class="toggle-btn" :class="{ active: settingsModal.showFps }"
-                        @click="onToggleSetting('showFps')">
-                  {{ settingsModal.showFps ? 'On' : 'Off' }}
-                </button>
+                <button class="switch" :class="{ on: settingsModal.showFps }" role="switch"
+                        :aria-checked="settingsModal.showFps" @click="onToggleSetting('showFps')"></button>
               </div>
             </div>
           </div>
@@ -321,8 +343,8 @@
   </div>
 
   <div class="fallback" id="fallback">
-    <h2>WebGPU Not Available</h2>
-    <p>This demo requires WebGPU. Try <strong>Chrome 113+</strong>, <strong>Edge 113+</strong>, or <strong>Safari 18+</strong>.</p>
+    <h2>Can't draw here</h2>
+    <p>This browser has neither WebGPU nor WebGL2. Try a recent <strong>Chrome</strong>, <strong>Edge</strong>, <strong>Safari</strong> or <strong>Firefox</strong>.</p>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js"></script>
