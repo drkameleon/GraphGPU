@@ -103,6 +103,8 @@ setTimeout(() => g.fitView(), 2000);
 
 ### API Reference
 
+The full reference, generated from the doc comments: **[graphgpu.com/api](https://graphgpu.com/api/)** (`npm run docs` builds it locally, into `docs/api`). The tables below are the overview.
+
 #### Constructor
 
 ```typescript
@@ -192,6 +194,31 @@ g.put('Movie', { title: 'Heat' }, { shape: 'square', icon: '🎬' });
 ```
 
 Icons and images are drawn once into a texture atlas (up to 512 different ones).
+
+#### Save, load, import
+
+`g.toJSON()` gives the whole graph as plain JSON: nodes with their tag, key, properties, position and whatever was set on them (color, size, shape, border, icon, image URL, pinned, hidden), and edges. Anything that tags or style rules provide isn't saved, because those apply again on load. `JSON.stringify(g)` works too. `g.fromJSON(data)` loads it back, replacing the graph, or adds to it with `{ merge: true }`. It returns the new ids. The data is checked first, so bad data (duplicate ids or keys, edges to missing nodes) throws without changing anything.
+
+```typescript
+localStorage.graph = JSON.stringify(g);
+g.fromJSON(JSON.parse(localStorage.graph));
+```
+
+Other formats convert to and from that data:
+
+| Function | Description |
+|----------|-------------|
+| `parseEdgeList(text, opts?)` | `source target [weight]` lines (commas, tabs or spaces; `#`/`%` comments) |
+| `parseGraphML(text, opts?)` | GraphML (yEd, Gephi, NetworkX, Neo4j APOC): typed properties, positions, weights; the tag from a `tag`, `type`, `labels` (`:Person`) or `label` key |
+| `parseGEXF(text, opts?)` | GEXF (Gephi): attributes, labels, `viz` positions, colors and sizes |
+| `toGraphML(data)` | GraphML out, e.g. `toGraphML(g.toJSON())` |
+
+```typescript
+import { parseGraphML } from 'graphgpu';
+g.fromJSON(parseGraphML(await file.text()));
+```
+
+The XML formats need a `DOMParser` (browsers and Deno have one; in Node, a DOM library).
 
 #### Style rules
 
@@ -463,6 +490,8 @@ bench/                    # Benchmarks (tinybench) + base-vs-head comparison
 
 Anything you notice or want to suggest, just [open an issue](https://github.com/drkameleon/GraphGPU/issues).
 Want to contribute code? You are 100% welcome too! Just make a PR. 🚀
+
+What changed between versions, and how deprecations work, is in the [changelog](CHANGELOG.md).
 
 To run the test suite:
 

@@ -22,6 +22,8 @@ declare global {
         ready: Promise<boolean>;
         /** The standalone (IIFE) bundle's global */
         GraphGPU?: Library;
+        /** The library under test (sources or bundle) */
+        lib: Library;
         unavailable: boolean;
         events: { type: string; id?: number }[];
         /** Screen (CSS px) position of a node */
@@ -54,7 +56,9 @@ async function load(build: string | null): Promise<Library> {
 // Set right away: the tests wait on it
 let loaded!: (ok: Promise<boolean>) => void;
 window.ready = new Promise<boolean>((resolve) => { loaded = resolve; });
-const { GraphGPU } = await load(params.get('build'));
+const lib = await load(params.get('build'));
+window.lib = lib;
+const { GraphGPU } = lib;
 
 window.unavailable = false;
 window.events = [];
