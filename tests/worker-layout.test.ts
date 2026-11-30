@@ -57,6 +57,7 @@ class FakeWorker implements WorkerLike {
         this.handle(copy);
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- stands in for both listener types
     addEventListener(type: 'message' | 'error', cb: (e: any) => void): void {
         this.listeners[type].push(cb);
     }

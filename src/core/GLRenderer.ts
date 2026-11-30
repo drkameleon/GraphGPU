@@ -85,7 +85,7 @@ export class GLRenderer extends BaseRenderer {
 
     protected async setupBackend(): Promise<boolean> {
         if (typeof WebGL2RenderingContext === 'undefined') return false;
-        let gl: WebGL2RenderingContext | null = null;
+        let gl: WebGL2RenderingContext | null;
         try {
             gl = this.canvas.getContext('webgl2', {
                 antialias: this.antialias,
