@@ -1,0 +1,21 @@
+{
+    "$schema": "https://typedoc.org/schema.json",
+    "name": "graphGPU",
+    "entryPoints": [
+        "src/index.ts"
+    ],
+    "out": "docs/api",
+    "readme": "none",
+    "excludePrivate": true,
+    "excludeProtected": true,
+    "excludeInternal": true,
+    "sort": [
+        "kind",
+        "source-order"
+    ],
+    "navigationLinks": {
+        "GitHub": "https://github.com/drkameleon/GraphGPU",
+        "Demo": "https://graphgpu.com"
+    },
+    "treatWarningsAsErrors": true
+}

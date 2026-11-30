@@ -32,7 +32,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: demo/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            demo/package-lock.json
 
       - name: Install dependencies
         working-directory: demo
@@ -41,6 +43,13 @@ jobs:
       - name: Build demo
         working-directory: demo
         run: npm run build
+
+      # The API reference (TypeDoc), at /api
+      - name: Build API docs
+        run: |
+          npm ci
+          npm run docs
+          cp -r docs/api demo/dist/api
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
