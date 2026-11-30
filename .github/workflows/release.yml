@@ -33,32 +33,12 @@ jobs:
             - name: Run tests
               run: npm test
 
+            # prepublishOnly builds dist, the bundles included (pinned
+            # esbuild; CI runs the browser tests on the minified ones)
             - name: Publish to npm
               run: npm publish --access public
               env:
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_KEY }}
-
-            - name: Bundle standalone UMD files
-              run: |
-                  npx esbuild src/index.ts \
-                      --bundle \
-                      --format=iife \
-                      --global-name=GraphGPU \
-                      --target=es2022 \
-                      --outfile=dist/graphgpu.standalone.js \
-                      --footer:js="if(typeof module!=='undefined')module.exports=GraphGPU;"
-
-                  npx esbuild src/index.ts \
-                      --bundle \
-                      --format=iife \
-                      --global-name=GraphGPU \
-                      --target=es2022 \
-                      --minify \
-                      --outfile=dist/graphgpu.standalone.min.js \
-                      --footer:js="if(typeof module!=='undefined')module.exports=GraphGPU;"
-
-                  echo "Standalone sizes:"
-                  ls -lh dist/graphgpu.standalone.js dist/graphgpu.standalone.min.js
 
             - name: Extract version from tag
               id: version
@@ -72,6 +52,8 @@ jobs:
                   files: |
                       dist/graphgpu.standalone.js
                       dist/graphgpu.standalone.min.js
+                      dist/graphgpu.esm.js
+                      dist/graphgpu.esm.min.js
 
     github-packages:
         name: GitHub Packages
