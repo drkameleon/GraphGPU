@@ -10,13 +10,13 @@
 // shared (BaseRenderer). No GPU layout here: layouts run on the CPU.
 // ============================================================
 
-import { BaseRenderer, EDGE_WORDS, EDGE_BYTES } from './BaseRenderer';
-import { CURVE_SEGMENTS } from './EdgeCurves';
-import type { AtlasLevel } from './IconAtlas';
+import { BaseRenderer, EDGE_WORDS, EDGE_BYTES } from './BaseRenderer.js';
+import { CURVE_SEGMENTS } from './EdgeCurves.js';
+import type { AtlasLevel } from './IconAtlas.js';
 import {
     TEXTURE_WIDTH,
     GL_NODE_VS, GL_NODE_FS, GL_EDGE_VS, GL_CURVE_VS, GL_EDGE_FS,
-} from '../shaders/gl';
+} from '../shaders/gl.js';
 
 /** Vertex buffers can't be bigger than what fits a signed 32-bit size */
 const MAX_BUFFER_BYTES = 0x7fffffff;

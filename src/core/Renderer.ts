@@ -8,14 +8,14 @@
 // shared with the other backends (BaseRenderer).
 // ============================================================
 
-import type { PositionTarget } from '../layout/GPUForceLayout';
-import { NODE_SHADER, EDGE_SHADER, CULL_SHADER, QUERY_SHADER, LABEL_SHADER, DENSITY_SHADER } from '../shaders';
-import { GlyphAtlas } from './GlyphAtlas';
-import { parseColor } from '../utils/color';
-import { CURVE_SEGMENTS } from './EdgeCurves';
-import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits';
-import type { AtlasLevel } from './IconAtlas';
-import { BaseRenderer, NODE_UNIFORM_SIZE, EDGE_UNIFORM_SIZE, EDGE_WORDS, EDGE_BYTES, DEFAULT_FONT_FAMILY } from './BaseRenderer';
+import type { PositionTarget } from '../layout/GPUForceLayout.js';
+import { NODE_SHADER, EDGE_SHADER, CULL_SHADER, QUERY_SHADER, LABEL_SHADER, DENSITY_SHADER } from '../shaders/index.js';
+import { GlyphAtlas } from './GlyphAtlas.js';
+import { parseColor } from '../utils/color.js';
+import { CURVE_SEGMENTS } from './EdgeCurves.js';
+import { requiredLimits, deviceLimits, formatBytes, DEFAULT_LIMITS, type DeviceLimits } from './limits.js';
+import type { AtlasLevel } from './IconAtlas.js';
+import { BaseRenderer, NODE_UNIFORM_SIZE, EDGE_UNIFORM_SIZE, EDGE_WORDS, EDGE_BYTES, DEFAULT_FONT_FAMILY } from './BaseRenderer.js';
 
 /** GPU labels: one list of glyph instances (node labels, or edge labels) */
 interface GlyphSet {

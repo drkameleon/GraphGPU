@@ -14,13 +14,13 @@
 //     for drag interaction
 // ============================================================
 
-import type { LayoutOptions } from '../types';
-import type { Graph } from '../core/Graph';
-import { QuadTree, coincidentDirection } from './QuadTree';
+import type { LayoutOptions } from '../types/index.js';
+import type { Graph } from '../core/Graph.js';
+import { QuadTree, coincidentDirection } from './QuadTree.js';
 import {
     resolveLayoutOptions, springFactor, degreeMass, baseMass,
     OVERLAP_STIFFNESS, DEFAULT_RADIUS_SCALE,
-} from './options';
+} from './options.js';
 
 export interface ForceLayoutConfig {
     // ── Repulsion (gravitational) ──

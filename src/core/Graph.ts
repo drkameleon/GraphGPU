@@ -6,15 +6,15 @@
 // Object accessors are compile-time only views.
 // ============================================================
 
-import { PairIndex } from './PairIndex';
-import type { EdgeDash, EdgeStyle, NodeShape, NodeStyle, ImageSource } from '../types';
+import { PairIndex } from './PairIndex.js';
+import type { EdgeDash, EdgeStyle, NodeShape, NodeStyle, ImageSource } from '../types/index.js';
 import type {
     NodeId, EdgeId, Node, Edge,
     NodeInput, EdgeInput,
-} from '../types';
-import { TagColorMap } from '../utils/palette';
-import { parseColor, writeColorToBuffer, type RGBA } from '../utils/color';
-import { seededRandom, hashPoint } from '../utils/random';
+} from '../types/index.js';
+import { TagColorMap } from '../utils/palette.js';
+import { parseColor, writeColorToBuffer, type RGBA } from '../utils/color.js';
+import { seededRandom, hashPoint } from '../utils/random.js';
 
 // -----------------------------------------------------------
 // Buffer growth strategy

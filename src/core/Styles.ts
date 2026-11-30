@@ -12,10 +12,10 @@
 
 import type {
     ColorInput, NodeShape, ImageSource, EdgeDash, Node, Edge, Palette,
-} from '../types';
-import type { Graph } from './Graph';
-import { parseColor, type RGBA } from '../utils/color';
-import { TagColorMap } from '../utils/palette';
+} from '../types/index.js';
+import type { Graph } from './Graph.js';
+import { parseColor, type RGBA } from '../utils/color.js';
+import { TagColorMap } from '../utils/palette.js';
 
 /** A number from a property: linear from `domain` onto `range` (clamped) */
 export interface NumberMapping {

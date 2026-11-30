@@ -16,9 +16,9 @@
 // component where it matters (packed side by side).
 // ============================================================
 
-import type { Graph } from '../core/Graph';
-import type { NodeId } from '../types';
-import type { StaticLayoutOptions } from './StaticLayouts';
+import type { Graph } from '../core/Graph.js';
+import type { NodeId } from '../types/index.js';
+import type { StaticLayoutOptions } from './StaticLayouts.js';
 
 export type LayoutDirection = 'TB' | 'BT' | 'LR' | 'RL';
 

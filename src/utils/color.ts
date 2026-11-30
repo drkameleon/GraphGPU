@@ -5,7 +5,7 @@
 // Inspired by graphGPU's idealForeground function.
 // ============================================================
 
-import type { ColorInput } from '../types';
+import type { ColorInput } from '../types/index.js';
 
 /** Normalized RGBA tuple [0-1] */
 export type RGBA = [number, number, number, number];

@@ -71,6 +71,13 @@ setTimeout(() => g.fitView(), 2000);
 >     const g = new GraphGPU.GraphGPU({ canvas: '#my-canvas' });
 > </script>
 > ```
+>
+> Or as ES modules, straight from a CDN (`dist` needs no bundler):
+> ```html
+> <script type="module">
+>     import { GraphGPU } from 'https://cdn.jsdelivr.net/npm/graphgpu/dist/index.js';
+> </script>
+> ```
 
 ### Features
 
