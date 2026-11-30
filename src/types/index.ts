@@ -282,13 +282,13 @@ export interface LayoutOptions {
     type?: LayoutType;
 
     // ── Repulsion ──
-    /** Gravitational constant (negative = repulsive). Default: -0.8 */
+    /** Gravitational constant (negative = repulsive). Default: -0.25 */
     gravitationalConstant?: number;
 
     // ── Springs (edges) ──
-    /** Rest length of edge springs. Default: 0.5 */
+    /** Rest length of edge springs. Default: 0.2 */
     springLength?: number;
-    /** Spring stiffness. Default: 0.08 */
+    /** Spring stiffness. Default: 0.06 */
     springConstant?: number;
     /**
      * How much edge weights scale their spring's stiffness:
@@ -320,20 +320,20 @@ export interface LayoutOptions {
     radiusScale?: number;
 
     // ── Central gravity ──
-    /** Pull strength toward origin. Default: 0.003 */
+    /** Pull strength toward origin. Default: 0.012 */
     centralGravity?: number;
 
     // ── Integration ──
-    /** Velocity damping coefficient. Default: 0.09 */
+    /** Velocity damping coefficient. Default: 0.18 */
     damping?: number;
-    /** Integration timestep. Default: 0.5 */
+    /** Integration timestep. Default: 0.35 */
     timestep?: number;
-    /** Max velocity clamp. Default: 0.15 */
+    /** Max velocity clamp. Default: 0.06 */
     maxVelocity?: number;
-    /** Stabilization threshold (max node velocity). Default: 0.001 */
+    /** Stabilization threshold (max node velocity). Default: 0.0005 */
     minVelocity?: number;
 
-    /** Max iterations before auto-stop */
+    /** Max iterations before auto-stop. Default: 1000 */
     maxIterations?: number;
 
     /** CPU layout: Barnes-Hut theta (0: exact) */
