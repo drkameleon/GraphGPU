@@ -195,6 +195,31 @@ g.put('Movie', { title: 'Heat' }, { shape: 'square', icon: '🎬' });
 
 Icons and images are drawn once into a texture atlas (up to 512 different ones).
 
+#### Save, load, import
+
+`g.toJSON()` gives the whole graph as plain JSON: nodes with their tag, key, properties, position and whatever was set on them (color, size, shape, border, icon, image URL, pinned, hidden), and edges. Anything that tags or style rules provide isn't saved, because those apply again on load. `JSON.stringify(g)` works too. `g.fromJSON(data)` loads it back, replacing the graph, or adds to it with `{ merge: true }`. It returns the new ids. The data is checked first, so bad data (duplicate ids or keys, edges to missing nodes) throws without changing anything.
+
+```typescript
+localStorage.graph = JSON.stringify(g);
+g.fromJSON(JSON.parse(localStorage.graph));
+```
+
+Other formats convert to and from that data:
+
+| Function | Description |
+|----------|-------------|
+| `parseEdgeList(text, opts?)` | `source target [weight]` lines (commas, tabs or spaces; `#`/`%` comments) |
+| `parseGraphML(text, opts?)` | GraphML (yEd, Gephi, NetworkX, Neo4j APOC): typed properties, positions, weights; the tag from a `tag`, `type`, `labels` (`:Person`) or `label` key |
+| `parseGEXF(text, opts?)` | GEXF (Gephi): attributes, labels, `viz` positions, colors and sizes |
+| `toGraphML(data)` | GraphML out, e.g. `toGraphML(g.toJSON())` |
+
+```typescript
+import { parseGraphML } from 'graphgpu';
+g.fromJSON(parseGraphML(await file.text()));
+```
+
+The XML formats need a `DOMParser` (browsers and Deno have one; in Node, a DOM library).
+
 #### Style rules
 
 `setStyle()` styles by tag (`'*'`: every tag; a tag's own rule wins over it), with constant values or values mapped from a property, like Neo4j Browser / Bloom. Rules apply to everything now and to whatever is added or changed later; anything set explicitly on a node or edge (`put`, `update`, `link`, `updateEdge`) wins, and setting it back to `null` hands it back to the rules.
