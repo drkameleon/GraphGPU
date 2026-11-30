@@ -466,6 +466,8 @@ bench/                    # Benchmarks (tinybench) + base-vs-head comparison
 Anything you notice or want to suggest, just [open an issue](https://github.com/drkameleon/GraphGPU/issues).
 Want to contribute code? You are 100% welcome too! Just make a PR. 🚀
 
+What changed between versions, and how deprecations work, is in the [changelog](CHANGELOG.md).
+
 To run the test suite:
 
 ```bash
