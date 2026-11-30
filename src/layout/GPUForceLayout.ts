@@ -19,10 +19,10 @@ import {
     GRID_COUNT_SHADER, GRID_SCAN_SHADER, GRID_SCATTER_SHADER,
     GRID_MASS_SHADER, GRID_FORCES_SHADER,
     TREE_REDUCE_SHADER, TREE_FORCES_SHADER,
-} from '../shaders/index';
-import { resolveLayoutOptions, springFactor, baseMass, DEFAULT_RADIUS_SCALE } from './options';
-import type { Graph } from '../core/Graph';
-import { deviceLimits, formatBytes, type DeviceLimits } from '../core/limits';
+} from '../shaders/index.js';
+import { resolveLayoutOptions, springFactor, baseMass, DEFAULT_RADIUS_SCALE } from './options.js';
+import type { Graph } from '../core/Graph.js';
+import { deviceLimits, formatBytes, type DeviceLimits } from '../core/limits.js';
 
 export interface GPUForceConfig {
     gravitationalConstant: number;

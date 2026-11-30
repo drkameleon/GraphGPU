@@ -52,6 +52,11 @@ jobs:
               run: |
                   test -f dist/index.js || { echo "dist/index.js not found"; exit 1; }
                   test -f dist/index.d.ts || { echo "dist/index.d.ts not found"; exit 1; }
+                  # Relative imports must name their file: dist loads without a bundler
+                  bad=$(grep -rhoE "(from|import\() *['\"]\.{1,2}/[^'\"]*['\"]" dist --include=*.js | grep -vE "\.js['\"]$" || true)
+                  if [ -n "$bad" ]; then echo "relative imports without .js in dist:"; echo "$bad"; exit 1; fi
+                  # Plain Node ESM, no bundler
+                  node --input-type=module -e "const m = await import('./dist/index.js'); if (typeof m.GraphGPU !== 'function') process.exit(1);"
                   echo "Build output OK"
 
     gpu:

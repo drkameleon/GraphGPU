@@ -72,6 +72,13 @@ setTimeout(() => g.fitView(), 2000);
 > </script>
 > ```
 >
+> Or as ES modules, straight from a CDN (`dist` needs no bundler):
+> ```html
+> <script type="module">
+>     import { GraphGPU } from 'https://cdn.jsdelivr.net/npm/graphgpu/dist/index.js';
+> </script>
+> ```
+>
 > `graphgpu.esm.js` / `graphgpu.esm.min.js` are the same as a single ES module: `import { GraphGPU } from './graphgpu.esm.min.js'`.
 
 ### Features

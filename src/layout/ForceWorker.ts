@@ -13,8 +13,8 @@
 // the whole bundle), and does nothing on the main thread.
 // ============================================================
 
-import type { LayoutOptions } from '../types';
-import { ForceLayout, type LayoutGraph } from './ForceLayout';
+import type { LayoutOptions } from '../types/index.js';
+import { ForceLayout, type LayoutGraph } from './ForceLayout.js';
 
 /** Main thread → worker */
 export type ForceWorkerRequest =

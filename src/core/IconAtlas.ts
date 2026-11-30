@@ -10,7 +10,7 @@
 // filtered), with a box-filtered mip chain down to 8 px cells.
 // ============================================================
 
-import type { ImageSource } from '../types';
+import type { ImageSource } from '../types/index.js';
 
 /** Cell size, px */
 export const ICON_CELL = 128;

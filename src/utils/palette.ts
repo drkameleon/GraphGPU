@@ -5,8 +5,8 @@
 // Ported from graphGPU's .art palette files.
 // ============================================================
 
-import type { Palette } from '../types';
-import { parseColor, idealForeground, darken, type RGBA } from './color';
+import type { Palette } from '../types/index.js';
+import { parseColor, idealForeground, darken, type RGBA } from './color.js';
 
 // -----------------------------------------------------------
 // Built-in palettes (ported from graphGPU's ui/palettes/*.art)

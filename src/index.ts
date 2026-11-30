@@ -7,30 +7,30 @@ import type {
     Node, Edge,
     GraphGPUEventType, GraphGPUEventHandler,
     CameraState, Palette, LayoutOptions, ColorInput, EdgeDash, EdgeStyle, NodeStyle, LabelOptions, ImageOptions,
-} from './types';
-import { Graph, SLOT_SPAN } from './core/Graph';
-import { Renderer } from './core/Renderer';
-import { GLRenderer } from './core/GLRenderer';
-import type { BaseRenderer } from './core/BaseRenderer';
-import { Camera } from './core/Camera';
-import { InteractionController, type PinnableLayout } from './interaction/Controls';
-import { ForceLayout, type StabilizeOptions } from './layout/ForceLayout';
-import { GPUForceLayout, type GPUForceConfig } from './layout/GPUForceLayout';
-import { resolveLayoutOptions } from './layout/options';
-import { WorkerForceLayout, AUTO_WORKER_NODES } from './layout/WorkerForceLayout';
-import { circularLayout, gridLayout } from './layout/StaticLayouts';
+} from './types/index.js';
+import { Graph, SLOT_SPAN } from './core/Graph.js';
+import { Renderer } from './core/Renderer.js';
+import { GLRenderer } from './core/GLRenderer.js';
+import type { BaseRenderer } from './core/BaseRenderer.js';
+import { Camera } from './core/Camera.js';
+import { InteractionController, type PinnableLayout } from './interaction/Controls.js';
+import { ForceLayout, type StabilizeOptions } from './layout/ForceLayout.js';
+import { GPUForceLayout, type GPUForceConfig } from './layout/GPUForceLayout.js';
+import { resolveLayoutOptions } from './layout/options.js';
+import { WorkerForceLayout, AUTO_WORKER_NODES } from './layout/WorkerForceLayout.js';
+import { circularLayout, gridLayout } from './layout/StaticLayouts.js';
 import {
     hierarchicalLayout, treeLayout, radialLayout, concentricLayout,
     type StructuredLayoutOptions,
-} from './layout/StructuredLayouts';
-import { PALETTES } from './utils/palette';
+} from './layout/StructuredLayouts.js';
+import { PALETTES } from './utils/palette.js';
 import {
     StyleEngine, type StyleRules,
     N_COLOR, N_SIZE, N_SHAPE, N_ICON, N_IMAGE, N_BORDER_WIDTH, N_BORDER_COLOR,
     E_COLOR, E_WIDTH, E_OPACITY, E_DASH,
-} from './core/Styles';
-import { parseColor } from './utils/color';
-import { hashPoint } from './utils/random';
+} from './core/Styles.js';
+import { parseColor } from './utils/color.js';
+import { hashPoint } from './utils/random.js';
 
 /** Default layout transition duration (applyLayout with animate: true), ms */
 const DEFAULT_TRANSITION_MS = 500;
@@ -1889,22 +1889,22 @@ function edgeBits(c: { color?: unknown; width?: unknown; opacity?: unknown; dash
 // Re-exports
 // =========================================================
 
-export { Graph } from './core/Graph';
-export type { GraphRemovalListener } from './core/Graph';
-export { Camera } from './core/Camera';
-export { Renderer } from './core/Renderer';
-export { BaseRenderer } from './core/BaseRenderer';
-export { GLRenderer } from './core/GLRenderer';
-export { ForceLayout } from './layout/ForceLayout';
-export type { StabilizeOptions } from './layout/ForceLayout';
-export { GPUForceLayout } from './layout/GPUForceLayout';
-export { WorkerForceLayout } from './layout/WorkerForceLayout';
-export { circularLayout, gridLayout } from './layout/StaticLayouts';
-export type { StaticLayoutOptions } from './layout/StaticLayouts';
-export { hierarchicalLayout, treeLayout, radialLayout, concentricLayout } from './layout/StructuredLayouts';
-export type { StructuredLayoutOptions, LayoutDirection } from './layout/StructuredLayouts';
-export { InteractionController } from './interaction/Controls';
-export type { StyleRules, NodeRule, EdgeRule, NumberMapping, ColorMapping, PropertyRef } from './core/Styles';
-export { TagColorMap, PALETTES } from './utils/palette';
-export { parseColor, idealForeground, darken, lighten } from './utils/color';
-export * from './types';
+export { Graph } from './core/Graph.js';
+export type { GraphRemovalListener } from './core/Graph.js';
+export { Camera } from './core/Camera.js';
+export { Renderer } from './core/Renderer.js';
+export { BaseRenderer } from './core/BaseRenderer.js';
+export { GLRenderer } from './core/GLRenderer.js';
+export { ForceLayout } from './layout/ForceLayout.js';
+export type { StabilizeOptions } from './layout/ForceLayout.js';
+export { GPUForceLayout } from './layout/GPUForceLayout.js';
+export { WorkerForceLayout } from './layout/WorkerForceLayout.js';
+export { circularLayout, gridLayout } from './layout/StaticLayouts.js';
+export type { StaticLayoutOptions } from './layout/StaticLayouts.js';
+export { hierarchicalLayout, treeLayout, radialLayout, concentricLayout } from './layout/StructuredLayouts.js';
+export type { StructuredLayoutOptions, LayoutDirection } from './layout/StructuredLayouts.js';
+export { InteractionController } from './interaction/Controls.js';
+export type { StyleRules, NodeRule, EdgeRule, NumberMapping, ColorMapping, PropertyRef } from './core/Styles.js';
+export { TagColorMap, PALETTES } from './utils/palette.js';
+export { parseColor, idealForeground, darken, lighten } from './utils/color.js';
+export * from './types/index.js';

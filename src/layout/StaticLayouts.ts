@@ -6,8 +6,8 @@
 // Nodes are grouped by tag, then ordered by id.
 // ============================================================
 
-import type { Graph } from '../core/Graph';
-import type { NodeId } from '../types';
+import type { Graph } from '../core/Graph.js';
+import type { NodeId } from '../types/index.js';
 
 export interface StaticLayoutOptions {
     /** Distance between neighboring nodes (world units). Default: 0.08 */
