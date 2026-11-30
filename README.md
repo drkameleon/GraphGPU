@@ -101,6 +101,8 @@ setTimeout(() => g.fitView(), 2000);
 
 ### API Reference
 
+The full reference, generated from the doc comments: **[graphgpu.com/api](https://graphgpu.com/api/)** (`npm run docs` builds it locally, into `docs/api`). The tables below are the overview.
+
 #### Constructor
 
 ```typescript

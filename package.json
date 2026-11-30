@@ -22,6 +22,7 @@
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
+    "docs": "typedoc",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:gpu": "deno run --unstable-webgpu --unstable-sloppy-imports --allow-env --allow-read tests/gpu/smoke.ts",
@@ -38,6 +39,7 @@
     "happy-dom": "^21.0.4",
     "tinybench": "^6.2.5",
     "tsx": "^4.23.15",
+    "typedoc": "0.28.20",
     "typescript": "^5.4.0",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
