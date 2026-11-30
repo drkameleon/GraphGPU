@@ -19,6 +19,7 @@ import { IconAtlas, type AtlasLevel } from './IconAtlas.js';
 import { NodeGrid } from '../interaction/SpatialIndex.js';
 import { parseColor } from '../utils/color.js';
 import { offsetWithin } from '../utils/dom.js';
+import { refit, SHRINK_RATIO } from '../utils/buffers.js';
 
 // -----------------------------------------------------------
 // Uniforms (as laid out for WebGPU, std140 aligned)
@@ -58,6 +59,10 @@ const EDGE_HIGHLIGHTED = 2;
 
 /** Past this many edges changing highlight, re-upload them all instead of patching */
 const MAX_EDGE_FLAG_PATCHES = 1024;
+
+/** GPU buffers never get smaller than this many node / edge slots */
+const MIN_NODE_SLOTS = 256;
+const MIN_EDGE_SLOTS = 512;
 
 /**
  * From this many nodes, labels of a graph that isn't moving only look
@@ -500,18 +505,23 @@ export abstract class BaseRenderer {
     }
 
     protected reallocNodeBuffers(capacity: number): void {
-        const cap = Math.min(Math.max(capacity, 256), this.maxNodeSlots());
+        const cap = Math.min(Math.max(capacity, MIN_NODE_SLOTS), this.maxNodeSlots());
         this.allocNodeBuffers(cap);
         this.gpuNodeCapacity = cap;
     }
 
     protected reallocEdgeBuffers(capacity: number): void {
-        const cap = Math.min(Math.max(capacity, 512), this.maxEdgeSlots());
+        const cap = Math.min(Math.max(capacity, MIN_EDGE_SLOTS), this.maxEdgeSlots());
         this.allocEdgeBuffer(cap);
         this.gpuEdgeCapacity = cap;
         this.edgeData = new Uint32Array(cap * EDGE_WORDS);
         this.curveOf = new Int32Array(cap).fill(-1);
         this.curveCount = 0;
+        // (rebuilt from scratch with the edges)
+        if (this.curveSlots.length > cap) {
+            this.curveSlots = new Int32Array(0);
+            this.curveData = new Uint32Array(0);
+        }
         this.edgesUploaded = false; // a fresh, empty buffer
     }
 
@@ -526,6 +536,11 @@ export abstract class BaseRenderer {
         if (slots > this.gpuNodeCapacity && this.gpuNodeCapacity < this.maxNodeSlots()) {
             this.reallocNodeBuffers(slots * 2);
             all = true; // fresh buffers
+        } else if (slots * SHRINK_RATIO < this.gpuNodeCapacity && this.gpuNodeCapacity > MIN_NODE_SLOTS && !this.externalPositions) {
+            // Far too big (the graph was cleared or mostly removed): smaller buffers
+            this.reallocNodeBuffers(slots * 2);
+            if (this.nodeFlags.length > this.gpuNodeCapacity) this.nodeFlags = this.nodeFlags.slice(0, this.gpuNodeCapacity);
+            all = true;
         }
         // What doesn't fit the device isn't drawn
         const n = Math.min(slots, this.gpuNodeCapacity);
@@ -589,6 +604,9 @@ export abstract class BaseRenderer {
         if (slots > this.gpuEdgeCapacity && this.gpuEdgeCapacity < this.maxEdgeSlots()) {
             this.reallocEdgeBuffers(slots * 2);
             full = true;
+        } else if (slots * SHRINK_RATIO < this.gpuEdgeCapacity && this.gpuEdgeCapacity > MIN_EDGE_SLOTS) {
+            this.reallocEdgeBuffers(slots * 2);
+            full = true;
         }
         // What doesn't fit the device isn't drawn
         const edgeCount = Math.min(slots, this.gpuEdgeCapacity);
@@ -647,7 +665,7 @@ export abstract class BaseRenderer {
 
     /** Pack the first n nodes' shape / border / icon into nodeStyleData */
     protected packNodeStyles(n: number): void {
-        if (this.nodeStyleData.length < n * 2) this.nodeStyleData = new Uint32Array(Math.max(n * 2, this.gpuNodeCapacity * 2));
+        if (refit(this.nodeStyleData.length, n * 2)) this.nodeStyleData = new Uint32Array(Math.max(n * 2, this.gpuNodeCapacity * 2));
         const data = this.nodeStyleData;
         const g = this.graph;
         this.stylesVersion = g.nodeStyleVersion;
@@ -717,7 +735,7 @@ export abstract class BaseRenderer {
         let from = this.curveDirtyFrom, to = Math.min(this.curveDirtyTo, count);
         this.curveDirtyFrom = Infinity;
         this.curveDirtyTo = 0;
-        if (count > this.gpuCurveCapacity) {
+        if (count > this.gpuCurveCapacity || (count * SHRINK_RATIO < this.gpuCurveCapacity && this.gpuCurveCapacity > 64)) {
             const cap = Math.min(Math.max(64, count * 2), this.maxEdgeSlots());
             this.allocCurveBuffer(cap);
             this.gpuCurveCapacity = cap;
@@ -1440,14 +1458,14 @@ export abstract class BaseRenderer {
         lctx.textBaseline = 'middle';
 
         // ---- 1. Project nodes (world → CSS pixels) ----
-        if (this.labelSX.length < slots) {
+        if (refit(this.labelSX.length, slots)) {
             this.labelSX = new Float64Array(slots * 2);
             this.labelSY = new Float64Array(slots * 2);
             this.labelR = new Float64Array(slots * 2);
         }
         const SX = this.labelSX, SY = this.labelSY, R = this.labelR;
         // Which nodes are projected this frame (lazy mode: only those needed)
-        if (this.labelStamp.length < slots) this.labelStamp = new Int32Array(slots * 2);
+        if (refit(this.labelStamp.length, slots)) this.labelStamp = new Int32Array(slots * 2);
         const stamp = this.labelStamp;
         const frame = ++this.labelFrame;
         const project = (id: number) => {
@@ -1474,7 +1492,7 @@ export abstract class BaseRenderer {
             if (grid.coverage(x0, y0, x1, y1) > 0.25) {
                 lazy = false;
             } else {
-                if (this.labelInView.length < slots) this.labelInView = new Int32Array(slots);
+                if (refit(this.labelInView.length, slots)) this.labelInView = new Int32Array(slots);
                 inView = this.labelInView;
                 inViewCount = grid.inRect(x0, y0, x1, y1, inView);
                 for (let k = 0; k < inViewCount; k++) project(inView[k]);
@@ -1490,7 +1508,7 @@ export abstract class BaseRenderer {
         const edgeIndices = graph.edgeIndices;
         const edgeSlots = graph.edgeSlots;
         const lanes = graph.edgeLanes();
-        if (this.labelEdges.length < edgeSlots) {
+        if (refit(this.labelEdges.length, edgeSlots)) {
             this.labelEdges = new Int32Array(edgeSlots * 2);
             this.labelInfo = new Float64Array(edgeSlots * 2 * 4);
             this.labelCorners = new Float64Array(edgeSlots * 2 * 8);
@@ -1593,7 +1611,7 @@ export abstract class BaseRenderer {
                 const pad = maxRadius;
                 const [x0, y1] = this.camera.screenToWorld((qMinX - pad) * pr, (qMinY - pad) * pr);
                 const [x1, y0] = this.camera.screenToWorld((qMaxX + pad) * pr, (qMaxY + pad) * pr);
-                if (this.labelNear.length < slots) this.labelNear = new Int32Array(slots);
+                if (refit(this.labelNear.length, slots)) this.labelNear = new Int32Array(slots);
                 near = this.labelNear;
                 nearCount = this.labelGridFor(version, visibility).inRect(x0, y0, x1, y1, near);
                 for (let k = 0; k < nearCount; k++) if (stamp[near[k]] !== frame) project(near[k]);
@@ -1880,7 +1898,7 @@ export abstract class BaseRenderer {
         const graph = this.graph;
 
         // Nodes whose circle reaches the query area
-        if (this.gridIds.length < slots) this.gridIds = new Int32Array(slots * 2);
+        if (refit(this.gridIds.length, slots)) this.gridIds = new Int32Array(slots * 2);
         const ids = this.gridIds;
         let n = 0;
         let sumR = 0;
@@ -1905,7 +1923,7 @@ export abstract class BaseRenderer {
         const cellCount = cols * rows;
 
         // Two passes (count, then fill) into flat arrays
-        if (this.gridStart.length < cellCount + 1) this.gridStart = new Int32Array((cellCount + 1) * 2);
+        if (refit(this.gridStart.length, cellCount + 1)) this.gridStart = new Int32Array((cellCount + 1) * 2);
         const start = this.gridStart;
         start.fill(0, 0, cellCount + 1);
 
@@ -1929,7 +1947,7 @@ export abstract class BaseRenderer {
         }
         for (let c = 0; c < cellCount; c++) start[c + 1] += start[c];
 
-        if (this.gridItems.length < total) this.gridItems = new Int32Array(total * 2);
+        if (refit(this.gridItems.length, total)) this.gridItems = new Int32Array(total * 2);
         const items = this.gridItems;
         const fill = start.slice(0, cellCount);
         for (let i = 0; i < n; i++) {

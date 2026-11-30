@@ -55,8 +55,15 @@ function growBuffer<T extends Float32Array | Uint32Array | Uint16Array | Uint8Ar
 ): T {
     const Ctor = old.constructor as { new(length: number): T };
     const next = new Ctor(newLength);
-    next.set(old);
+    next.set(old.length > newLength ? old.subarray(0, newLength) as T : old);
     return next;
+}
+
+/** The largest value in an array (at least `floor`) */
+function maxOf(values: Uint32Array, floor: number): number {
+    let max = floor;
+    for (let i = 0; i < values.length; i++) if (values[i] > max) max = values[i];
+    return max;
 }
 
 /**
@@ -86,40 +93,40 @@ export type GraphRemovalListener = (type: 'node' | 'edge' | 'clear', id: number)
 
 export class Graph {
     // --- Node SoA buffers ---
-    positions: Float32Array;   // [x0, y0, x1, y1, ...]
-    colors: Float32Array;      // [r0, g0, b0, a0, r1, ...]
-    sizes: Float32Array;       // [s0, s1, ...]
+    positions!: Float32Array;   // [x0, y0, x1, y1, ...]
+    colors!: Float32Array;      // [r0, g0, b0, a0, r1, ...]
+    sizes!: Float32Array;       // [s0, s1, ...]
 
     /** 1 if a node's color was set explicitly (kept on palette changes) */
-    private customColor: Uint8Array;
+    private customColor!: Uint8Array;
 
     /** Per-slot generation, bumped when the slot's node is removed */
-    private nodeGen: Uint32Array;
+    private nodeGen!: Uint32Array;
 
     // --- Node metadata (not uploaded to GPU) ---
-    private nodeTags: string[];
-    private nodeProperties: Record<string, unknown>[];
+    private nodeTags!: string[];
+    private nodeProperties!: Record<string, unknown>[];
     private nodeCount: number = 0;     // slots in use (highest id + 1)
     private liveNodes: number = 0;     // active nodes
     private nodeCapacity: number;
 
     // --- Edge SoA buffers ---
-    edgeIndices: Uint32Array;  // [src0, tgt0, src1, tgt1, ...]
-    edgeWeights: Float32Array; // [w0, w1, ...]
-    edgeColors: Float32Array;  // [r0, g0, b0, r1, g1, b1, ...]  per-edge RGB
+    edgeIndices!: Uint32Array;  // [src0, tgt0, src1, tgt1, ...]
+    edgeWeights!: Float32Array; // [w0, w1, ...]
+    edgeColors!: Float32Array;  // [r0, g0, b0, r1, g1, b1, ...]  per-edge RGB
 
     /** 1 if an edge's color was set explicitly (kept on palette/tag changes) */
-    private edgeCustomColor: Uint8Array;
+    private edgeCustomColor!: Uint8Array;
 
     // --- Edge metadata ---
-    private edgeTags: string[];
-    private edgeProperties: Record<string, unknown>[];
+    private edgeTags!: string[];
+    private edgeProperties!: Record<string, unknown>[];
     private edgeCount: number = 0;     // slots in use (highest id + 1)
     private liveEdges: number = 0;     // active edges
     private edgeCapacity: number;
 
     /** Per-slot generation, bumped when the slot's edge is removed */
-    private edgeGen: Uint32Array;
+    private edgeGen!: Uint32Array;
 
     // --- External keys: key → slot, and each slot's key ---
     private nodeKeyIndex = new Map<string, number>();
@@ -229,6 +236,16 @@ export class Graph {
     // --- Default node size ---
     private defaultNodeSize: number;
 
+    // --- Capacities clear() goes back to ---
+    private readonly initialNodeCapacity: number;
+    private readonly initialEdgeCapacity: number;
+    /**
+     * Generation new slots start at: after clear() shrinks the buffers,
+     * past every generation handed out before, so no old id matches
+     */
+    private nodeGenFloor = 0;
+    private edgeGenFloor = 0;
+
     // --- Initial positions: seeded, so a graph always looks the same ---
     private readonly seed: number;
     private random: () => number;
@@ -248,24 +265,11 @@ export class Graph {
         this.random = seededRandom(this.seed);
         this.edgeCapacity = opts?.maxEdges ?? DEFAULT_MAX_EDGES;
         this.defaultNodeSize = opts?.nodeSize ?? 6;
+        this.initialNodeCapacity = this.nodeCapacity;
+        this.initialEdgeCapacity = this.edgeCapacity;
 
-        // Allocate node buffers
-        this.positions = new Float32Array(this.nodeCapacity * 2);
-        this.colors = new Float32Array(this.nodeCapacity * 4);
-        this.sizes = new Float32Array(this.nodeCapacity);
-        this.customColor = new Uint8Array(this.nodeCapacity);
-        this.nodeGen = new Uint32Array(this.nodeCapacity);
-        this.nodeTags = new Array(this.nodeCapacity);
-        this.nodeProperties = new Array(this.nodeCapacity);
-
-        // Allocate edge buffers
-        this.edgeIndices = new Uint32Array(this.edgeCapacity * 2);
-        this.edgeWeights = new Float32Array(this.edgeCapacity);
-        this.edgeColors = new Float32Array(this.edgeCapacity * 3);
-        this.edgeGen = new Uint32Array(this.edgeCapacity);
-        this.edgeCustomColor = new Uint8Array(this.edgeCapacity);
-        this.edgeTags = new Array(this.edgeCapacity);
-        this.edgeProperties = new Array(this.edgeCapacity);
+        this.allocNodes(this.nodeCapacity, true);
+        this.allocEdges(this.edgeCapacity, true);
 
         // Color management
         this.tagColors = new TagColorMap(opts?.palette ?? 'default');
@@ -1245,14 +1249,13 @@ export class Graph {
         this.structureVersion++;
         this.freeNodes.length = 0;
         this.freeEdges.length = 0;
-        this.positions.fill(0);
-        this.colors.fill(0);
-        this.sizes.fill(0);
-        this.customColor.fill(0);
-        this.edgeIndices.fill(0);
-        this.edgeWeights.fill(0);
-        this.edgeColors.fill(0);
-        this.edgeCustomColor.fill(0);
+        // Back to the initial capacity: memory doesn't stay at the
+        // high-water mark (#103). New slots start past every
+        // generation used so far, so old ids stay retired.
+        this.nodeGenFloor = maxOf(this.nodeGen, this.nodeGenFloor);
+        this.edgeGenFloor = maxOf(this.edgeGen, this.edgeGenFloor);
+        this.allocNodes(this.initialNodeCapacity, true);
+        this.allocEdges(this.initialEdgeCapacity, true);
         this.nodeAdj = null;
         this.pairs = null;
         this.lanes = null;
@@ -1269,10 +1272,6 @@ export class Graph {
         this.hiddenNodes = 0;
         this.hiddenEdges = 0;
         this.visibilityVersion++;
-        this.nodeTags.length = 0;
-        this.nodeProperties.length = 0;
-        this.edgeTags.length = 0;
-        this.edgeProperties.length = 0;
         this.nodeKeyIndex.clear();
         this.nodeKeys.length = 0;
         this.edgeKeyIndex.clear();
@@ -1331,12 +1330,54 @@ export class Graph {
     // Internal: buffer growth
     // =========================================================
 
-    private growNodes(): void {
-        const newCapacity = this.nodeCapacity * GROWTH_FACTOR;
+    /** (Re)allocate the node arrays for this many slots, keeping what fits (or, `fresh`, empty) */
+    private allocNodes(newCapacity: number, fresh: boolean = false): void {
+        if (fresh) {
+            this.positions = new Float32Array(0);
+            this.colors = new Float32Array(0);
+            this.sizes = new Float32Array(0);
+            this.customColor = new Uint8Array(0);
+            this.nodeGen = new Uint32Array(0);
+            this.nodeTags = [];
+            this.nodeProperties = [];
+        }
+        const old = this.nodeGen.length;
         this.positions = growBuffer(this.positions, newCapacity * 2);
         this.colors = growBuffer(this.colors, newCapacity * 4);
         this.sizes = growBuffer(this.sizes, newCapacity);
         this.customColor = growBuffer(this.customColor, newCapacity);
+        this.nodeGen = growBuffer(this.nodeGen, newCapacity);
+        if (newCapacity > old) this.nodeGen.fill(this.nodeGenFloor, old);
+        this.nodeTags.length = newCapacity;
+        this.nodeProperties.length = newCapacity;
+        this.nodeCapacity = newCapacity;
+    }
+
+    private allocEdges(newCapacity: number, fresh: boolean = false): void {
+        if (fresh) {
+            this.edgeIndices = new Uint32Array(0);
+            this.edgeWeights = new Float32Array(0);
+            this.edgeColors = new Float32Array(0);
+            this.edgeGen = new Uint32Array(0);
+            this.edgeCustomColor = new Uint8Array(0);
+            this.edgeTags = [];
+            this.edgeProperties = [];
+        }
+        const old = this.edgeGen.length;
+        this.edgeIndices = growBuffer(this.edgeIndices, newCapacity * 2);
+        this.edgeWeights = growBuffer(this.edgeWeights, newCapacity);
+        this.edgeColors = growBuffer(this.edgeColors, newCapacity * 3);
+        this.edgeGen = growBuffer(this.edgeGen, newCapacity);
+        if (newCapacity > old) this.edgeGen.fill(this.edgeGenFloor, old);
+        this.edgeCustomColor = growBuffer(this.edgeCustomColor, newCapacity);
+        this.edgeTags.length = newCapacity;
+        this.edgeProperties.length = newCapacity;
+        this.edgeCapacity = newCapacity;
+    }
+
+    private growNodes(): void {
+        const newCapacity = this.nodeCapacity * GROWTH_FACTOR;
+        this.allocNodes(newCapacity);
         if (this.nodeHidden) this.nodeHidden = growBuffer(this.nodeHidden, newCapacity);
         if (this.nodeShapes) {
             this.nodeShapes = growBuffer(this.nodeShapes, newCapacity);
@@ -1345,24 +1386,13 @@ export class Graph {
             this.nodeBorderColors = growBuffer(old, newCapacity * 4);
             for (let i = old.length + 3; i < this.nodeBorderColors.length; i += 4) this.nodeBorderColors[i] = -1;
         }
-        this.nodeGen = growBuffer(this.nodeGen, newCapacity);
-        this.nodeTags.length = newCapacity;
-        this.nodeProperties.length = newCapacity;
-        this.nodeCapacity = newCapacity;
     }
 
     private growEdges(): void {
         const newCapacity = this.edgeCapacity * GROWTH_FACTOR;
-        this.edgeIndices = growBuffer(this.edgeIndices, newCapacity * 2);
-        this.edgeWeights = growBuffer(this.edgeWeights, newCapacity);
-        this.edgeColors = growBuffer(this.edgeColors, newCapacity * 3);
-        this.edgeGen = growBuffer(this.edgeGen, newCapacity);
-        this.edgeCustomColor = growBuffer(this.edgeCustomColor, newCapacity);
+        this.allocEdges(newCapacity);
         if (this.edgeHidden) this.edgeHidden = growBuffer(this.edgeHidden, newCapacity);
         if (this.lanes) this.lanes = growBuffer(this.lanes, newCapacity);
         if (this.edgeStyles) this.edgeStyles = growBuffer(this.edgeStyles, newCapacity);
-        this.edgeTags.length = newCapacity;
-        this.edgeProperties.length = newCapacity;
-        this.edgeCapacity = newCapacity;
     }
 }
