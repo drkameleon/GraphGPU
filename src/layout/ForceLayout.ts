@@ -310,8 +310,8 @@ export class ForceLayout {
         while (this.iteration < limit) {
             // A chunk: at least one tick, then as many as fit in the budget
             const start = now();
-            let energy = 0;
-            let settled = false;
+            let energy: number;
+            let settled: boolean;
             for (let i = 1; ; i++) {
                 energy = this.tick();
                 this.iteration++;
