@@ -951,9 +951,11 @@ export class GraphGPU {
         maxVelocity?: number;
         minVelocity?: number;
         maxIterations?: number;
-        // Legacy compat
+        /** @deprecated Use gravitationalConstant instead */
         repulsion?: number;
+        /** @deprecated Use springConstant instead */
         attraction?: number;
+        /** @deprecated Use centralGravity instead */
         gravity?: number;
         /** Run in a Web Worker (default: the `layout.useWorker` option, else 'auto') */
         useWorker?: boolean | 'auto';

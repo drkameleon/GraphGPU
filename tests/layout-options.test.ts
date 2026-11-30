@@ -2,7 +2,7 @@
 // graphGPU - Layout option resolution tests
 // ============================================================
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Graph } from '../src/core/Graph';
 import { ForceLayout } from '../src/layout/ForceLayout';
 import { resolveLayoutOptions } from '../src/layout/options';
@@ -29,6 +29,21 @@ describe('resolveLayoutOptions', () => {
             springConstant: 0.02,
             centralGravity: 0.001,
         });
+    });
+
+    it('warns once per legacy name', async () => {
+        vi.resetModules();
+        const { resolveLayoutOptions: resolve } = await import('../src/layout/options');
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        resolve({ gravity: 0.5 });
+        resolve({ gravity: 0.2, repulsion: 1 });
+        expect(warn.mock.calls.map((c) => c[0])).toEqual([
+            expect.stringContaining("'gravity' is deprecated (use 'centralGravity')"),
+            expect.stringContaining("'repulsion' is deprecated (use 'gravitationalConstant')"),
+        ]);
+        resolve({ damping: 0.1 });
+        expect(warn).toHaveBeenCalledTimes(2);
+        warn.mockRestore();
     });
 
     it('prefers the current names over the legacy ones', () => {
