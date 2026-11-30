@@ -16,11 +16,11 @@
 // available or the worker script fails to load.
 // ============================================================
 
-import type { LayoutOptions } from '../types';
-import type { Graph } from '../core/Graph';
-import { ForceLayout, nextTask, DEFAULT_MAX_ITERATIONS, type StabilizeOptions } from './ForceLayout';
-import type { ForceWorkerFrame, ForceWorkerRequest } from './ForceWorker';
-import './ForceWorker';
+import type { LayoutOptions } from '../types/index.js';
+import type { Graph } from '../core/Graph.js';
+import { ForceLayout, nextTask, DEFAULT_MAX_ITERATIONS, type StabilizeOptions } from './ForceLayout.js';
+import type { ForceWorkerFrame, ForceWorkerRequest } from './ForceWorker.js';
+import './ForceWorker.js';
 
 /**
  * `useWorker: 'auto'`: graphs with at least this many nodes run the

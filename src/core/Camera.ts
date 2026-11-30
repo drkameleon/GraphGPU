@@ -5,7 +5,7 @@
 // Outputs a projection matrix for the vertex shader.
 // ============================================================
 
-import type { CameraState } from '../types';
+import type { CameraState } from '../types/index.js';
 
 export class Camera {
     private x: number = 0;

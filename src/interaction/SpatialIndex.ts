@@ -9,9 +9,9 @@
 // when nodes changed; queries are O(1) on average.
 // ============================================================
 
-import type { Graph } from '../core/Graph';
-import type { NodeId } from '../types';
-import { curveControl, loopGeometry } from '../core/EdgeCurves';
+import type { Graph } from '../core/Graph.js';
+import type { NodeId } from '../types/index.js';
+import { curveControl, loopGeometry } from '../core/EdgeCurves.js';
 
 /** Upper bound on grid cells, relative to node count */
 const CELLS_PER_NODE = 2;

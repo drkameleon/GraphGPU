@@ -11,18 +11,18 @@
 // the canvas.
 // ============================================================
 
-import type { NodeId, EdgeId, InteractionOptions, GraphGPUEvent, GraphGPUEventType, GraphGPUEventHandler } from '../types';
-import type { Graph } from '../core/Graph';
-import { Camera } from '../core/Camera';
+import type { NodeId, EdgeId, InteractionOptions, GraphGPUEvent, GraphGPUEventType, GraphGPUEventHandler } from '../types/index.js';
+import type { Graph } from '../core/Graph.js';
+import { Camera } from '../core/Camera.js';
 
 /** A layout that can hold dragged nodes in place */
 export interface PinnableLayout {
     pin(nodeId: number): void;
     unpin(nodeId: number): void;
 }
-import { NodeGrid, EdgeGrid } from './SpatialIndex';
-import { offsetWithin } from '../utils/dom';
-import { CURVE_SEGMENTS, curveControl, curvePoint, loopGeometry, loopPoint } from '../core/EdgeCurves';
+import { NodeGrid, EdgeGrid } from './SpatialIndex.js';
+import { offsetWithin } from '../utils/dom.js';
+import { CURVE_SEGMENTS, curveControl, curvePoint, loopGeometry, loopPoint } from '../core/EdgeCurves.js';
 
 interface DragState {
     active: boolean;

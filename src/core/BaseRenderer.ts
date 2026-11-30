@@ -10,15 +10,15 @@
 // draw.
 // ============================================================
 
-import type { GraphGPUOptions, GraphGPUError, RenderStats, ColorInput, Node, LabelOptions, ImageOptions } from '../types';
-import type { Graph } from './Graph';
-import { Camera } from './Camera';
-import { DIM_OPACITY } from '../shaders';
-import { curveControl } from './EdgeCurves';
-import { IconAtlas, type AtlasLevel } from './IconAtlas';
-import { NodeGrid } from '../interaction/SpatialIndex';
-import { parseColor } from '../utils/color';
-import { offsetWithin } from '../utils/dom';
+import type { GraphGPUOptions, GraphGPUError, RenderStats, ColorInput, Node, LabelOptions, ImageOptions } from '../types/index.js';
+import type { Graph } from './Graph.js';
+import { Camera } from './Camera.js';
+import { DIM_OPACITY } from '../shaders/index.js';
+import { curveControl } from './EdgeCurves.js';
+import { IconAtlas, type AtlasLevel } from './IconAtlas.js';
+import { NodeGrid } from '../interaction/SpatialIndex.js';
+import { parseColor } from '../utils/color.js';
+import { offsetWithin } from '../utils/dom.js';
 
 // -----------------------------------------------------------
 // Uniforms (as laid out for WebGPU, std140 aligned)

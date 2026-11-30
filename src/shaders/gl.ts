@@ -8,9 +8,9 @@
 // node id like the WebGPU shaders index their storage buffers.
 // ============================================================
 
-import { CURVES_GLSL } from '../core/EdgeCurves';
-import { DIM_OPACITY, ICON_SCALE } from './index';
-import { ATLAS_COLUMNS } from '../core/IconAtlas';
+import { CURVES_GLSL } from '../core/EdgeCurves.js';
+import { DIM_OPACITY, ICON_SCALE } from './index.js';
+import { ATLAS_COLUMNS } from '../core/IconAtlas.js';
 
 /** Nodes per row of the position / size textures */
 export const TEXTURE_WIDTH = 2048;

@@ -2,10 +2,10 @@
 // graphGPU - WGSL Shaders
 // ============================================================
 
-import { MIN_MASS, OVERLAP_STIFFNESS } from '../layout/options';
-import { CURVES_WGSL } from '../core/EdgeCurves';
-import { ATLAS_COLUMNS } from '../core/IconAtlas';
-import { GLYPH_SIZE, GLYPH_PAD, GLYPH_CELL, GLYPH_RADIUS } from '../core/GlyphAtlas';
+import { MIN_MASS, OVERLAP_STIFFNESS } from '../layout/options.js';
+import { CURVES_WGSL } from '../core/EdgeCurves.js';
+import { ATLAS_COLUMNS } from '../core/IconAtlas.js';
+import { GLYPH_SIZE, GLYPH_PAD, GLYPH_CELL, GLYPH_RADIUS } from '../core/GlyphAtlas.js';
 
 /** How much of a node a glyph icon fills (its radius, as a fraction of the node's) */
 export const ICON_SCALE = 0.62;
