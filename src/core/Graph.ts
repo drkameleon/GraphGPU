@@ -52,9 +52,12 @@ const GEN_SPAN = 2 ** 27;
 function growBuffer<T extends Float32Array | Uint32Array | Uint16Array | Uint8Array>(
     old: T,
     newLength: number,
+    shared: boolean = false,
 ): T {
-    const Ctor = old.constructor as { new(length: number): T };
-    const next = new Ctor(newLength);
+    const Ctor = old.constructor as { new(length: number): T; new(buffer: ArrayBufferLike): T; BYTES_PER_ELEMENT: number };
+    const next = shared
+        ? new Ctor(new SharedArrayBuffer(newLength * Ctor.BYTES_PER_ELEMENT))
+        : new Ctor(newLength);
     next.set(old.length > newLength ? old.subarray(0, newLength) as T : old);
     return next;
 }
@@ -650,6 +653,29 @@ export class Graph {
         this.positionEdits?.set(id, [x, y]);
         this.dirtyNodes = true;
         this.dirtyEdges = true;  // edges reference node positions
+    }
+
+    // --- Shared positions (for the layout worker) ---
+
+    /** Positions are in a SharedArrayBuffer (from now on, also when they grow) */
+    private sharedPositions = false;
+
+    /**
+     * Keep the positions in a SharedArrayBuffer, so a layout worker
+     * can move the nodes in place (no copies each frame). False if
+     * this page can't share memory (it needs to be crossOriginIsolated).
+     */
+    sharePositions(): boolean {
+        if (this.sharedPositions) return true;
+        if (typeof SharedArrayBuffer === 'undefined') return false;
+        this.sharedPositions = true;
+        this.positions = growBuffer(this.positions, this.positions.length, true);
+        return true;
+    }
+
+    /** Whether the positions are in a SharedArrayBuffer */
+    get positionsShared(): boolean {
+        return this.sharedPositions;
     }
 
     // --- Position edits (while positions live on the GPU) ---
@@ -1342,7 +1368,7 @@ export class Graph {
             this.nodeProperties = [];
         }
         const old = this.nodeGen.length;
-        this.positions = growBuffer(this.positions, newCapacity * 2);
+        this.positions = growBuffer(this.positions, newCapacity * 2, this.sharedPositions);
         this.colors = growBuffer(this.colors, newCapacity * 4);
         this.sizes = growBuffer(this.sizes, newCapacity);
         this.customColor = growBuffer(this.customColor, newCapacity);

@@ -369,7 +369,7 @@ g.startLayout({
 > ```
 
 > [!TIP]
-> **Off the main thread**: graphs of 2000+ nodes (counted when the layout starts) run the CPU layout in a Web Worker by default (`useWorker: 'auto'`), so big layouts don't block the page; `true` / `false` force it either way. Positions are handed back and forth (transferred, not copied) once per frame, and nodes you drag keep their place. If workers aren't available, it quietly runs on the main thread instead. On the main thread, a frame runs up to 3 ticks, but no more than fit in `frameBudget` (default: 8 ms; at least one).
+> **Off the main thread**: graphs of 2000+ nodes (counted when the layout starts) run the CPU layout in a Web Worker by default (`useWorker: 'auto'`), so big layouts don't block the page; `true` / `false` force it either way. Positions are handed back and forth (transferred, not copied) once per frame, and nodes you drag keep their place. On pages that can share memory with workers ([`crossOriginIsolated`](https://developer.mozilla.org/docs/Web/API/Window/crossOriginIsolated): served with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`), the positions live in a `SharedArrayBuffer` instead: the worker moves the nodes in place, and the main thread copies nothing. If workers aren't available, it quietly runs on the main thread instead. On the main thread, a frame runs up to 3 ticks, but no more than fit in `frameBudget` (default: 8 ms; at least one).
 > ```typescript
 > g.startLayout({ useWorker: true });
 > // or, for every layout: new GraphGPU({ canvas, layout: { useWorker: true } })
@@ -390,7 +390,7 @@ What keeps it fast, frame after frame:
 - **Moving nodes only uploads positions** (8 bytes per node); colors, sizes and selection only when they change
 - **The GPU layout writes into that same buffer**: no per-frame copies between GPU and CPU, and frames never wait on the GPU (the CPU copy, for picking and labels, is refreshed in the background)
 - **Labels** are culled, measured once and overlap-tested through a spatial grid, with no per-frame allocations
-- **The CPU layout can run in a Web Worker**: the positions buffer is handed back and forth (transferred, not copied) once per frame
+- **The CPU layout can run in a Web Worker**: the positions buffer is handed back and forth (transferred, not copied) once per frame, or, on cross-origin isolated pages, shared (the worker moves the nodes in place)
 - **Picking** goes through a spatial grid, rebuilt only when nodes change
 - **Graph edits** are O(1) (removing a node: O(degree)); the adjacency index is built on demand
 

@@ -19,9 +19,9 @@ let build: string | null = null;
 test.beforeEach(({ backend: b, build: file }) => { backend = b; build = file; });
 
 /** Open the fixture and wait for the first frame */
-async function open(page: Page): Promise<void> {
+async function open(page: Page, query: string = ''): Promise<void> {
     if (process.env.E2E_DEBUG) page.on('console', m => console.log(`[browser] ${m.type()}: ${m.text()}`));
-    await page.goto(`/?renderer=${backend}${build ? `&build=${build}` : ''}`);
+    await page.goto(`/?renderer=${backend}${build ? `&build=${build}` : ''}${query}`);
     if (process.env.E2E_DEBUG) {
         console.log(await page.evaluate(async () => {
             const a = await navigator.gpu?.requestAdapter();
@@ -243,6 +243,37 @@ test.describe('layout', () => {
         });
         expect(moved.inWorker, 'ran in the worker, not the main-thread fallback').toBe(true);
         expect(moved.n).toBeGreaterThan(300);
+    });
+
+    test('moves the nodes in shared memory where the page is cross-origin isolated', async ({ page }) => {
+        await open(page, '&coi=1');
+        const result = await page.evaluate(async () => {
+            const g = window.g;
+            for (let i = 0; i < 200; i++) g.put('n', {}, { x: Math.random(), y: Math.random() });
+            for (let i = 3; i < 200; i++) g.link(i, 'e', i - 1);
+            const before = g.positions.slice(0, 400);
+            const stopped = new Promise<void>(r => g.on('layout:stop', () => r()));
+            g.startLayout({ useWorker: true, maxIterations: 60 } as Parameters<typeof g.startLayout>[0]);
+            await stopped;
+            let n = 0;
+            for (let i = 0; i < 400; i++) if (g.positions[i] !== before[i]) n++;
+            const layout = (g as unknown as { layout: { sharedMemory: boolean } }).layout;
+            g.fitView();
+            return {
+                last: g.fetch('n').at(-1)!.id,
+                isolated: crossOriginIsolated,
+                shared: layout.sharedMemory,
+                buffer: g.positions.buffer.constructor.name,
+                n,
+            };
+        });
+        expect(result).toMatchObject({ isolated: true, shared: true, buffer: 'SharedArrayBuffer' });
+        expect(result.n).toBeGreaterThan(300);
+        // Drawn from the shared positions (both backends upload from them):
+        // the last node (on top) where they say it is
+        const [x, y] = await nodeAt(page, result.last);
+        const [r, g, b] = await pixel(page, x, y + 12);
+        expect(r + g + b, `rgb(${r},${g},${b})`).toBeGreaterThan(60);
     });
 
     test('runs the GPU layout and hands positions back', async ({ page, backend }) => {

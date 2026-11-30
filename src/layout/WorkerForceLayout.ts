@@ -12,6 +12,12 @@
 // worker picks it up with the next frame. Graph changes (nodes or
 // edges added/removed, sizes changed) are synced the same way.
 //
+// Where the page can share memory (crossOriginIsolated), the
+// graph's positions go into a SharedArrayBuffer that the worker
+// moves the nodes in: nothing is copied in or out each frame, the
+// main thread only re-applies the edits made while a frame was in
+// flight (the worker may have written over them).
+//
 // Falls back to running on the main thread when workers aren't
 // available or the worker script fails to load.
 // ============================================================
@@ -118,6 +124,10 @@ export class WorkerForceLayout {
 
     /** Positions as sent with the in-flight frame (to spot main-thread edits) */
     private sent: Float32Array = new Float32Array(0);
+    /** Shared memory: positions in a SharedArrayBuffer the worker moves nodes in */
+    private shared: boolean = false;
+    /** Shared memory: the positions buffer the worker has */
+    private sentShared: SharedArrayBuffer | null = null;
     /** The ping-pong buffer, while it's on this side */
     private buffer: ArrayBuffer | null = null;
     /** What the worker has of the graph */
@@ -150,6 +160,11 @@ export class WorkerForceLayout {
     /** Whether the physics run in a worker (false once fallen back) */
     get inWorker(): boolean {
         return !this.fallback && this.worker !== null;
+    }
+
+    /** Whether the worker moves the nodes in shared memory */
+    get sharedMemory(): boolean {
+        return this.shared && this.inWorker;
     }
 
     // =========================================================
@@ -208,6 +223,7 @@ export class WorkerForceLayout {
             return;
         }
 
+        this.trackEdits();
         this.running = true;
         this.restartNext = !this.animated;
         this.onStart?.();
@@ -228,6 +244,7 @@ export class WorkerForceLayout {
         }
         const limit = opts.iterations ?? this.opts.maxIterations ?? DEFAULT_MAX_ITERATIONS;
         return new Promise((resolve) => {
+            this.trackEdits();
             this.stabilizing = { limit, iteration: 0, onProgress: opts.onProgress, resolve };
             this.running = true;
             this.restartNext = true;
@@ -249,6 +266,11 @@ export class WorkerForceLayout {
         if (!this.running) return;
         this.running = false;
         this.onStop?.();
+    }
+
+    /** Shared memory: record edits from here on (another layout may have stopped recording) */
+    private trackEdits(): void {
+        if (this.shared) this.graph.trackPositionEdits(true);
     }
 
     /** Resolve a stabilize() run, if there is one */
@@ -273,6 +295,8 @@ export class WorkerForceLayout {
         this.local.destroy();
         this.worker?.terminate();
         this.worker = null;
+        if (this.shared) this.graph.trackPositionEdits(false);
+        this.shared = false;
     }
 
     // =========================================================
@@ -289,6 +313,10 @@ export class WorkerForceLayout {
         if (!worker) return false;
 
         this.worker = worker;
+        // Share the positions where the page allows it
+        this.shared = canShareMemory() && this.graph.sharePositions();
+        if (this.shared) this.graph.trackPositionEdits(true);
+        this.sentShared = null;
         worker.addEventListener('message', (e) => {
             if (worker !== this.worker) return;
             this.heard = true;
@@ -339,6 +367,8 @@ export class WorkerForceLayout {
         this.worker?.terminate();
         this.worker = null;
         this.fallback = true;
+        if (this.shared) this.graph.trackPositionEdits(false);
+        this.shared = false;
 
         // Mid-run: carry on without a second onStart
         const wasRunning = this.running;
@@ -366,18 +396,30 @@ export class WorkerForceLayout {
 
         const g = this.graph;
         const len = g.nodeSlots * 2;
+        let msg: ForceWorkerRequest & { type: 'frame' };
+        const transfer: Transferable[] = [];
 
-        // Reuse the ping-pong buffer when it still fits
-        const positions = this.buffer && this.buffer.byteLength === len * 4
-            ? new Float32Array(this.buffer)
-            : new Float32Array(len);
-        this.buffer = null;
-        positions.set(g.positions.subarray(0, len));
-        if (this.sent.length !== len) this.sent = new Float32Array(len);
-        this.sent.set(positions);
-
-        const msg: ForceWorkerRequest = { type: 'frame', positions: positions.buffer };
-        const transfer: Transferable[] = [positions.buffer];
+        if (this.shared && g.positions.buffer instanceof SharedArrayBuffer) {
+            // The worker reads (and moves) them in place; edits made up
+            // to now are in there too
+            msg = { type: 'frame', nodeSlots: g.nodeSlots };
+            if (g.positions.buffer !== this.sentShared) {
+                this.sentShared = g.positions.buffer;
+                msg.shared = g.positions.buffer;
+            }
+            g.takePositionEdits();
+        } else {
+            // Reuse the ping-pong buffer when it still fits
+            const positions = this.buffer && this.buffer.byteLength === len * 4
+                ? new Float32Array(this.buffer)
+                : new Float32Array(len);
+            this.buffer = null;
+            positions.set(g.positions.subarray(0, len));
+            if (this.sent.length !== len) this.sent = new Float32Array(len);
+            this.sent.set(positions);
+            msg = { type: 'frame', positions: positions.buffer };
+            transfer.push(positions.buffer);
+        }
 
         const structureChanged = g.structureVersion !== this.syncedStructure;
         if (structureChanged || g.edgeWeightVersion !== this.syncedWeights) {
@@ -412,22 +454,27 @@ export class WorkerForceLayout {
     private receive(frame: ForceWorkerFrame): void {
         if (frame?.type !== 'frame') return;
         this.pending = false;
-        this.buffer = frame.positions;
-
-        // Stopped meanwhile: keep the buffer, drop the result
-        if (!this.running) return;
-
-        // Merge, keeping nodes moved on this side since the frame was sent
         const g = this.graph;
-        const result = new Float32Array(frame.positions);
-        const pos = g.positions;
-        const sent = this.sent;
-        const len = Math.min(result.length, g.nodeSlots * 2);
-        for (let i = 0; i < len; i += 2) {
-            if (pos[i] === sent[i] && pos[i + 1] === sent[i + 1]) {
-                pos[i] = result[i];
-                pos[i + 1] = result[i + 1];
+        if (frame.positions) {
+            this.buffer = frame.positions;
+            // Stopped meanwhile: keep the buffer, drop the result
+            if (!this.running) return;
+            // Merge, keeping nodes moved on this side since the frame was sent
+            const result = new Float32Array(frame.positions);
+            const pos = g.positions;
+            const sent = this.sent;
+            const len = Math.min(result.length, g.nodeSlots * 2);
+            for (let i = 0; i < len; i += 2) {
+                if (pos[i] === sent[i] && pos[i + 1] === sent[i + 1]) {
+                    pos[i] = result[i];
+                    pos[i + 1] = result[i + 1];
+                }
             }
+        } else {
+            // Shared memory: the nodes moved in place. Edits made here
+            // meanwhile win (the worker may have written over them).
+            g.reapplyPositionEdits();
+            if (!this.running) return;
         }
         g.dirtyNodes = true;
         g.dirtyEdges = true;
@@ -472,6 +519,12 @@ export class WorkerForceLayout {
             ? { edges, weights }
             : { edges: edges.slice(0, k * 2), weights: weights.slice(0, k) };
     }
+}
+
+/** Whether this page can share memory with workers (SharedArrayBuffer needs crossOriginIsolated) */
+function canShareMemory(): boolean {
+    return typeof SharedArrayBuffer !== 'undefined' &&
+        (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
 }
 
 let warnedWorkerUnavailable = false;
