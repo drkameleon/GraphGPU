@@ -224,7 +224,7 @@ export class ForceLayout {
     }
 
     /** Node radius per unit of size changed (e.g. a new node size) */
-    /** Share the repulsion pass with helper workers (the tree goes into shared memory) */
+    /** Share the repulsion pass with helper workers (the tree goes into shared memory) @internal */
     useHelpers(pool: RepulsionPool): void {
         this.helpers = pool;
         this.quadTree = new QuadTree(true);
