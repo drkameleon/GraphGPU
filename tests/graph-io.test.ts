@@ -94,9 +94,15 @@ describe('toJSON / fromJSON', () => {
     });
 
     it("doesn't save what style rules set", () => {
-        const h = new GraphGPU({ canvas, styles: { nodes: { Person: { color: '#123456', size: 20 } } } });
-        h.put('Person', {}, { x: 0, y: 0 });
+        const h = new GraphGPU({ canvas });
+        h.setStyle({ nodes: { Person: { color: '#123456', size: 20 } } });
+        const ruledId = h.put('Person', {}, { x: 0, y: 0 });
         h.put('Person', {}, { x: 0, y: 0, color: '#ff0000' });
+        // (the rule did apply)
+        const graph = h.getGraph();
+        const slot = graph.nodeSlot(ruledId);
+        expect(graph.sizes[slot]).toBe(20);
+        expect(Math.round(graph.colors[slot * 4 + 2] * 255)).toBe(0x56);
         const [ruled, own] = h.toJSON().nodes;
         expect(ruled.color).toBeUndefined();
         expect(ruled.size).toBeUndefined();
